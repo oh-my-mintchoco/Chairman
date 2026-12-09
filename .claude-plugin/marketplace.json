@@ -1,0 +1,6 @@
+{
+  "name": "chairman",
+  "owner": { "name": "oh-my-mintchoco" },
+  "description": "Chairman: Claude Code 세션을 사장으로 만들고 일을 부서별 직원(subagent)에게 맡기는 mod",
+  "plugins": [{ "name": "chairman", "source": "./" }]
+}

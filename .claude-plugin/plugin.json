@@ -1,0 +1,9 @@
+{
+  "name": "chairman",
+  "version": "0.1.0",
+  "description": "사장 모드: 이 세션은 지시만 하고 모든 일을 부서별 직원(subagent)에게 맡깁니다. 조직도를 ASCII 아트로 보여줍니다.",
+  "author": { "name": "oh-my-mintchoco" },
+  "license": "MIT",
+  "repository": "https://github.com/oh-my-mintchoco/Chairman",
+  "types": "./types/index.d.ts"
+}
