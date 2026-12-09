@@ -188,6 +188,7 @@ let liftTimer: Timer | undefined
 let liftReady = true
 let motionOff = false
 const lingers = new Map<string, Timer>()
+const demoTimers: Timer[] = []
 const inFlight = new Map<string, WorkAction>()
 let scrollMax = 0
 const running = new Map<string, () => unknown>()
@@ -809,7 +810,13 @@ function partnersReply(locale: Locale, installed: ReadonlySet<string>): Reply {
   return { text: [s.partnersTitle, ...lines].join('\n'), isTextDisplayOnly: true }
 }
 
+function stopDemoTimers(): void {
+  for (const timer of demoTimers) timer.cancel()
+  demoTimers.length = 0
+}
+
 async function clearDemo($: StateDollar): Promise<void> {
+  stopDemoTimers()
   const ids = new Set((await read($, staff)).filter(one => one.demo === true).map(one => one.id))
   if (ids.size > 0) {
     for (const id of ids) {
@@ -832,7 +839,7 @@ async function clearDemo($: StateDollar): Promise<void> {
   await update($, engagements, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
 }
 
-async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
+async function seedDemo($: TowerDollar, locale: Locale): Promise<void> {
   const s = stringsOf(locale)
   const div = s.divisionExample
   const d = s.departments
@@ -895,6 +902,58 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
   await addEngagement($, { id: 'demo-partner-1', partner: 'codex', department: d.qa, task: s.demo.partnerTask, status: 'working', demo: true })
   await update($, isOn, () => true, { lasts: 'transcript' })
   await ensureBlink($)
+  scheduleDemo($)
+}
+
+const DEMO_REPORT_MS = 1500
+const DEMO_LEAVE_MS = 8000
+const DEMO_REPORTER = 'demo-1'
+const DEMO_LEAVER = 'demo-2'
+
+function scheduleDemo($: TowerDollar): void {
+  stopDemoTimers()
+  try {
+    demoTimers.push($.clock.after(DEMO_REPORT_MS, () => void demoReport($)))
+    demoTimers.push($.clock.after(DEMO_LEAVE_MS, () => void demoLeave($)))
+  } catch {
+    stopDemoTimers()
+  }
+}
+
+async function demoMember($: StateDollar, id: string): Promise<ChairmanEmployee | undefined> {
+  if (!(await read($, isOn))) return undefined
+  return (await read($, staff)).find(one => one.id === id && one.demo === true)
+}
+
+async function demoReport($: TowerDollar): Promise<void> {
+  try {
+    const one = await demoMember($, DEMO_REPORTER)
+    if (one === undefined || one.status !== 'working') return
+    await update($, staff, list => list.map(member => (member.id === one.id ? { ...member, status: 'done' as const } : member)), { lasts: 'transcript' })
+    await pushReport($, {
+      id: one.id,
+      department: one.department,
+      task: one.task,
+      status: 'done',
+      effort: one.effort ?? 'medium',
+      demo: true,
+      ...(one.name !== undefined ? { name: one.name } : {}),
+      ...(one.titleKey !== undefined ? { titleKey: one.titleKey } : {}),
+      ...(one.model !== undefined ? { model: one.model } : {}),
+    })
+    await finished($, one.id, 'done')
+  } catch {}
+}
+
+async function demoLeave($: TowerDollar): Promise<void> {
+  try {
+    const one = await demoMember($, DEMO_LEAVER)
+    if (one === undefined || one.status !== 'done' || (await read($, offDuty)).includes(one.id)) return
+    lingers.get(one.id)?.cancel()
+    lingers.delete(one.id)
+    await update($, offDuty, now => [...new Set([...now, one.id])], { lasts: 'transcript' })
+    await ride($, 'out', riderOf(one, 'done'))
+  } catch {}
 }
 
 type TowerDollar = ClockDollar & LocaleDollar & Pick<CoreEngineInterface, 'session'>
@@ -1524,6 +1583,7 @@ export const register: Register = (on, options) => {
   stopLift()
   for (const timer of lingers.values()) timer.cancel()
   lingers.clear()
+  stopDemoTimers()
   liftReady = true
   avatarKit = kitOf(options.avatar)
   chosenLanguage = options.language ?? OPTION_DEFAULT_LOCALE

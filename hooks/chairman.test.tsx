@@ -1718,3 +1718,109 @@ test('a partner CLI hidden behind a wrapper still needs Procurement', KO, async 
     expect([command, (await $.tool.call({ tool: 'Bash', command, agentId: 'agent-Q' } as never)).deny]).toEqual([command, STRINGS.ko.partnerViaProcurement])
   }
 })
+
+async function liftFloors(clock: { advance: (ms: number) => Promise<unknown> }, ui: { drawn: () => Promise<unknown> }, ms: number) {
+  const floors: string[] = []
+  let delivered = false
+  for (let at = 0; at < ms; at += 60) {
+    await clock.advance(60)
+    const rows = await paneRows(ui)
+    const floor = /═\[(\d+)F\]/.exec(rows[1] ?? '')?.[1] ?? '-'
+    if (floors[floors.length - 1] !== floor) floors.push(floor)
+    if (rows.slice(0, 4).some(row => row.includes('│📨▐'))) delivered = true
+  }
+  return { floors, delivered }
+}
+
+function reportCount(text: string): number {
+  return text.split('\n').filter(line => line.startsWith('📨 보고:')).length
+}
+
+test('the demo rides one report up to the top floor, then sends one employee home', KO, async ($, on) => {
+  const clock = engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: '데모' })
+  const ui = await mountPane($, 100, 40)
+  expect(reportCount(await status($))).toBe(1)
+  const up = await liftFloors(clock, ui, 1440)
+  expect(up.floors).toEqual(['5'])
+  const report = await liftFloors(clock, ui, 3000)
+  expect(report.floors).toEqual(['5', '4', '3', '2', '3', '4', '5'])
+  expect(report.delivered).toBe(true)
+  const text = await status($)
+  expect(reportCount(text)).toBe(2)
+  expect(text).toContain('✓ 결제 API 구현')
+  expect((await paneRows(ui)).join('\n')).not.toContain('퇴근')
+  const home = await liftFloors(clock, ui, 6000)
+  expect(home.floors).toEqual(['5', '4', '3', '2', '1'])
+  expect(home.delivered).toBe(false)
+  const rows = (await paneRows(ui)).join('\n')
+  expect(rows).toContain('퇴근 1')
+  expect(rows).not.toContain('DB 인덱스')
+  expect(await status($)).toContain('DB 인덱스')
+  const still = await liftFloors(clock, ui, 3000)
+  expect(still.floors).toEqual(['1'])
+})
+
+test('demo off in the middle of a ride stops the lift, timers and logs, and the demo can start over', KO, async ($, on) => {
+  const clock = engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: '데모' })
+  const ui = await mountPane($, 100, 40)
+  await liftFloors(clock, ui, 1800)
+  await $.command.run({ ...RUN, args: 'demo off' })
+  expect(await status($)).toContain('아직 직원이 없습니다')
+  const quiet = await liftFloors(clock, ui, 12000)
+  expect(quiet.floors.length).toBe(1)
+  expect(quiet.delivered).toBe(false)
+  expect((await paneRows(ui)).join('\n')).not.toContain('퇴근')
+  await $.command.run({ ...RUN, args: '데모' })
+  expect(reportCount(await status($))).toBe(1)
+  expect(await status($)).toContain('● 결제 API 구현')
+  const again = await liftFloors(clock, ui, 4440)
+  expect(again.delivered).toBe(true)
+  expect(reportCount(await status($))).toBe(2)
+  await liftFloors(clock, ui, 6000)
+  expect((await paneRows(ui)).join('\n')).toContain('퇴근 1')
+})
+
+test('running the demo again restarts its timeline instead of doubling it', KO, async ($, on) => {
+  const clock = engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: '데모' })
+  const ui = await mountPane($, 100, 40)
+  await liftFloors(clock, ui, 1200)
+  await $.command.run({ ...RUN, args: '데모' })
+  const early = await liftFloors(clock, ui, 1200)
+  expect(early.floors.length).toBe(1)
+  expect(reportCount(await status($))).toBe(1)
+  await liftFloors(clock, ui, 9000)
+  expect(reportCount(await status($))).toBe(2)
+  const rows = (await paneRows(ui)).join('\n')
+  expect(rows).toContain('퇴근 1')
+  expect(rows).not.toContain('퇴근 2')
+})
+
+test('with reduced motion the demo only changes the numbers', KO, async ($, on) => {
+  const clock = engine(on)
+  on('settings.read', () => ({ value: { prefersReducedMotion: true } }))
+  await start($)
+  await $.command.run({ ...RUN, args: '데모' })
+  const ui = await mountPane($, 100, 40)
+  const first = await liftFloors(clock, ui, 9000)
+  expect(first.floors).toEqual(['-'])
+  expect(first.delivered).toBe(false)
+  expect(reportCount(await status($))).toBe(2)
+  expect((await paneRows(ui)).join('\n')).toContain('퇴근 1')
+})
+
+test('a narrow pane gets the same demo without drawing the lift', KO, async ($, on) => {
+  const clock = engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: '데모' })
+  const ui = await mountPane($, 50, 40)
+  const run = await liftFloors(clock, ui, 9000)
+  expect(run.floors).toEqual(['-'])
+  expect(run.delivered).toBe(false)
+  expect(reportCount(await status($))).toBe(2)
+})
