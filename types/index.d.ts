@@ -1,5 +1,9 @@
 export type ChairmanStatus = 'working' | 'done' | 'failed' | 'fired'
 
+export type ChairmanTitleKey = 'associate' | 'senior-associate' | 'manager' | 'senior-manager' | 'director' | 'vp' | 'svp' | 'evp'
+
+export type ChairmanPosition = 'affiliateCeo' | 'divisionHead' | 'officeHead' | 'teamLead' | 'coordinator'
+
 export type ChairmanEmployee = {
   id: string
   agentId?: string
@@ -12,6 +16,8 @@ export type ChairmanEmployee = {
   effort?: string
   rank: string
   years: string
+  titleKey?: ChairmanTitleKey
+  position?: ChairmanPosition
   subagentType?: string
   isScout?: boolean
   tier?: 'regular' | 'intern'
@@ -44,6 +50,7 @@ export type ChairmanReport = {
   task: string
   model?: string
   effort?: string
+  titleKey?: ChairmanTitleKey
   partner?: string
   status: 'done' | 'failed'
   seq: number
@@ -88,6 +95,8 @@ declare module 'claude-code' {
       autoCycles: number
       engagements: Shaped<ChairmanEngagement[]>
       installedPartners: string[]
+      sessionModel: string
+      sessionEffort: string
     }
   }
 }

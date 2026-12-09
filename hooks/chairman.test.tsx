@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine, FoundElement } from 'claude-code/testing'
 
+import { REPORT_FORMAT, STRINGS } from './i18n'
+
 type EngineOptions = {
   result?: unknown
   spawnModel?: string
@@ -11,6 +13,7 @@ type EngineOptions = {
   spawned?: string[][]
   partnerOutput?: string
   envs?: unknown[]
+  prompts?: Record<string, string>
 }
 
 function engine(on: On, options: EngineOptions = {}) {
@@ -28,7 +31,10 @@ function engine(on: On, options: EngineOptions = {}) {
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.call', (_, e, next) => (String(e.tool).startsWith('mcp__') ? next(e) : { result: options.result ?? {} }))
-  on('agent.spawn', (_, e) => ({ model: options.spawnModel ?? 'claude-sonnet-5', agentId: `agent-${e.tool_use_id}` }))
+  on('agent.spawn', (_, e) => {
+    if (options.prompts !== undefined) options.prompts[e.tool_use_id] = e.prompt
+    return { model: options.spawnModel ?? 'claude-sonnet-5', agentId: `agent-${e.tool_use_id}` }
+  })
   on('agent.report', (_, e) => ({ text: e.text }))
   on('prompt.submit', (_, e) => ({ text: e.text, ...(e.context !== undefined ? { context: e.context } : {}) }))
   on('agent.call', (_, e) => {
@@ -181,7 +187,7 @@ test('English replies, chart, deny reason and system prompt', EN, async ($, on) 
   expect(opened.text).toContain('Chairman mode is on')
   expect(opened.text).toContain('No employees yet')
   expect(opened.context?.[0]).toContain('[Engineering] Implement the login API')
-  expect(opened.context?.[0]).toContain('| opus | Director |')
+  expect(opened.context?.[0]).toContain('| opus | Director | VP |')
 
   const during = await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(during.deny ?? (during.isError ? during.text : undefined)).toContain('The Chairman does not do the work directly')
@@ -191,8 +197,8 @@ test('English replies, chart, deny reason and system prompt', EN, async ($, on) 
   const text = await status($)
   expect(text).toContain('💻 Engineering │')
   expect(text).toContain('📋 General Affairs │')
-  expect(text).toMatch(/[A-Z][a-z]+ 【Director】 5y ✓ Build the login API/)
-  expect(text).toMatch(/[A-Z][a-z]+ \[Staff\] new hire ✓ no prefix/)
+  expect(text).toMatch(/[A-Z][a-z]+ 【VP】 5y ✓ Build the login API/)
+  expect(text).toMatch(/[A-Z][a-z]+ \[Associate\] new hire ✓ no prefix/)
   expect(text).toContain('📨 Reporting: General Affairs')
 
   const usage = await $.command.run({ ...RUN, args: 'what' })
@@ -279,7 +285,7 @@ test('an Agent call hires an employee into its department', KO, async ($, on) =>
   const text = await status($)
   expect(text).toContain('💻 개발팀 │')
   expect(text).toContain('📋 총무팀 │')
-  expect(text).toMatch(/【부장】 5년차 ✓ 로그인 API 구현/)
+  expect(text).toMatch(/【상무】 5년차 ✓ 로그인 API 구현/)
   expect(text).toMatch(/\[과장\] 신입 ✓ 이름 없는 일/)
 })
 
@@ -341,7 +347,7 @@ test('an employee on a higher model than the chairman is marked as a scout', KO,
   await spawn($, 'tu9', 'claude-sonnet-5')
   const text = await status($)
   expect(text).toContain('⭐ 스카우트 1')
-  expect(text).toMatch(/⭐\S+ ★이사★ 10년차/)
+  expect(text).toMatch(/⭐\S+ ★부사장★ 10년차/)
 })
 
 test('employees get distinct Korean names that stay put', KO, async ($, on) => {
@@ -350,14 +356,14 @@ test('employees get distinct Korean names that stay put', KO, async ($, on) => {
   await $.command.run({ ...RUN, args: 'on' })
   for (let i = 0; i < 6; i++) await hire($, `[개발팀] 일 ${i}`, 'opus', 'high')
   const first = await status($)
-  const names = [...first.matchAll(/[├└] (?:📨 )?(\S+) 【부장】 5년차/g)].map(match => match[1])
+  const names = [...first.matchAll(/[├└] (?:📨 )?(\S+) 【상무】 5년차/g)].map(match => match[1])
   expect(names.length).toBe(6)
   expect(new Set(names).size).toBe(6)
   for (const name of names) expect(name).toMatch(/^[가-힣]+$/)
   expect(await status($)).toBe(first)
   const ui = await mountPane($, 120, 40)
   const rows = (await paneRows(ui)).join('\n')
-  for (const name of names) expect(rows).toContain(`${name ?? ''} 【부장】 5년차`)
+  for (const name of names) expect(rows).toContain(`${name ?? ''} 【상무】 5년차`)
   await ui.unmount()
 })
 
@@ -379,7 +385,7 @@ test('a finished employee reports to the chairman until the next prompt', KO, as
   const text = await status($)
   const lines = text.split('\n')
   expect(lines[1]).toMatch(/^📨 보고: QA팀 \S+ \[사원\] 1년차 — 회귀 테스트$/)
-  expect(lines[2]).toMatch(/^📨 보고: 개발팀 \S+ 【부장】 5년차 — 로그인 API 구현$/)
+  expect(lines[2]).toMatch(/^📨 보고: 개발팀 \S+ 【상무】 5년차 — 로그인 API 구현$/)
   expect(text).toContain('│ 📨 🧪 QA팀 │')
 
   const band = await mountBand($)
@@ -501,7 +507,7 @@ test('fire by name, by department, done and all; ambiguity asks', KO, async ($, 
   await report($, 'agent-t3')
 
   const before = await status($)
-  const name = /[├└] (?:📨 )?(\S+) 【부장】 5년차 ● 로그인/.exec(before)?.[1] ?? ''
+  const name = /[├└] (?:📨 )?(\S+) 【상무】 5년차 ● 로그인/.exec(before)?.[1] ?? ''
   expect(name).not.toBe('')
 
   const fired = await $.command.run({ ...RUN, args: `해고 ${name}` })
@@ -664,7 +670,7 @@ test('a lead hires interns from its own loop; they linger, vanish and are counte
   await spawn($, 'I', 'claude-opus-5-5', 'agent-L')
 
   const text = await status($)
-  expect(text).toMatch(/【부장】 5년차 팀장 ● API/)
+  expect(text).toMatch(/【상무】 5년차 · 팀장 ● API/)
   expect(text).toContain('↳ 인턴')
   expect(text).toContain('● grep 조사')
   expect(text).toContain('인턴 1명 거쳐감')
@@ -682,7 +688,7 @@ test('a lead hires interns from its own loop; they linger, vanish and are counte
 
   await hire($, '조회', 'haiku', 'low', { tool_use_id: 'I2', agentId: 'agent-L' })
   await spawn($, 'I2', 'claude-opus-5-5', 'agent-L')
-  const name = /[├└] (?:📨 )?(\S+) 【부장】 5년차 팀장/.exec(await status($))?.[1] ?? ''
+  const name = /[├└] (?:📨 )?(\S+) 【상무】 5년차 · 팀장/.exec(await status($))?.[1] ?? ''
   const fired = await $.command.run({ ...RUN, args: `fire ${name}` })
   expect(fired.text).toContain('🔥 2명 해고')
   expect(stops).toEqual(['agent-L', 'agent-I2'])
@@ -714,7 +720,7 @@ test('SendMessage re-engages an employee: back to working with a counter', KO, a
   await $.tool.call({ tool: 'SendMessage', to: 'agent-r1', message: '테스트도 추가해 주세요' } as never)
   const once = await status($)
   expect(once).toContain('↻1 ● 로그인')
-  const name = /[├└] (\S+) 【부장】 5년차/.exec(once)?.[1] ?? ''
+  const name = /[├└] (\S+) 【상무】 5년차/.exec(once)?.[1] ?? ''
   await report($, 'agent-r1')
   await $.tool.call({ tool: 'SendMessage', to: name, message: '하나 더' } as never)
   expect(await status($)).toContain('↻2 ● 로그인')
@@ -870,4 +876,172 @@ test('goose runs with GOOSE_MODE=approve unless unattended', KO, async ($, on) =
   await $.command.run({ ...RUN, args: 'on' })
   await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'goose', task: 'x' } as never)
   expect(envs).toEqual([{ GOOSE_MODE: 'approve' }])
+})
+
+test('a missing effort falls through the call, the definition, the session, then the lower sub-title', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: 'claude-opus-5-5' })
+  on('agent.list', () => ({ value: [{ id: 'agent-D', effort: 'max' }] }) as never)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 콜', 'opus', 'high', { tool_use_id: 'C' })
+  await $.tool.call({ tool: 'Agent', description: '[개발팀] 정의', prompt: 'x', model: 'opus', tool_use_id: 'D' } as never)
+  expect(await status($)).toContain('【부장】 신입 ● 정의')
+  await spawn($, 'D')
+  await $.tool.call({ tool: 'Agent', description: '[QA팀] 숫자', prompt: 'x', model: 'opus', effort: 7, tool_use_id: 'N' } as never)
+  const text = await status($)
+  expect(text).toContain('【상무】 5년차 · 팀장 ● 콜')
+  expect(text).toContain('【상무】 신입 ● 정의')
+  expect(text).toContain('【부장】 신입 ● 숫자')
+})
+
+test('the session effort comes from CLAUDE_EFFORT, then the effortLevel setting', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' } })
+  mock.env(on, { CLAUDE_EFFORT: 'xhigh' })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await $.tool.call({ tool: 'Agent', description: '[개발팀] 환경', prompt: 'x', model: 'sonnet', tool_use_id: 'E' } as never)
+  expect(await status($)).toContain('[차장] 신입 ● 환경')
+})
+
+test('the effortLevel setting stands in when CLAUDE_EFFORT is absent', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' } })
+  on('settings.read', () => ({ value: { effortLevel: 'high' } }))
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await $.tool.call({ tool: 'Agent', description: '[개발팀] 설정', prompt: 'x', model: 'haiku', tool_use_id: 'S' } as never)
+  expect(await status($)).toContain('[대리] 신입 ● 설정')
+})
+
+test('inherit resolves through the parent model, and an unknown model shows 미정', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: '' })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await $.tool.call({ tool: 'Agent', description: '[리서치팀] 조사', prompt: 'x', effort: 'high', tool_use_id: 'i1' } as never)
+  expect(await status($)).toContain('[미정] 5년차 ● 조사')
+  await spawn($, 'i1', 'claude-fable-5')
+  expect(await status($)).toContain('★부사장★ 5년차 ● 조사')
+  await $.tool.call({ tool: 'Agent', description: '[리서치팀] 추가', prompt: 'x', model: 'inherit', tool_use_id: 'i2' } as never)
+  expect(await status($)).toContain('☆전무☆ 신입 ● 추가')
+})
+
+test('the same band with more effort than the chairman is a scout; equal effort is not', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: 'claude-opus-5-5' })
+  mock.env(on, { CLAUDE_EFFORT: 'high' })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 같은 급', 'opus', 'high', { tool_use_id: 's1' })
+  await spawn($, 's1')
+  await hire($, '[개발팀] 더 깊이', 'opus', 'max', { tool_use_id: 's2' })
+  await spawn($, 's2')
+  const text = await status($)
+  expect(text).toContain('⭐ 스카우트 1')
+  expect(text).toMatch(/⭐\S+ 【상무】 10년차 ● 더 깊이/)
+  expect(text).not.toMatch(/⭐\S+ 【상무】 5년차/)
+})
+
+test('an explicit (본부장) on a 과장 beats the auto pick, and legacy markers still map', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발본부/백엔드팀] API', 'opus', 'medium')
+  await hire($, '[개발본부/백엔드팀] DB', 'haiku', 'low')
+  await hire($, '[개발본부/프론트엔드팀] (본부장) 총괄', 'sonnet', 'low')
+  const text = await status($)
+  expect(text).toContain('[과장] 1년차 · 본부장 ● 총괄')
+  expect(text).toContain('【부장】 3년차 · 팀장 ● API')
+  expect(text.split('· 본부장').length).toBe(2)
+  await hire($, '[QA팀] (부서장) 회귀', 'haiku', 'low')
+  await hire($, '[문서팀] (head) README', 'haiku', 'low')
+  const legacy = await status($)
+  expect(legacy).toContain('[사원] 1년차 · 본부장 ● 회귀')
+  expect(legacy).toContain('[사원] 1년차 · 본부장 ● README')
+})
+
+test('the office appends the lead paragraph to a position holder and the report format to everyone', KO, async ($, on) => {
+  const prompts: Record<string, string> = {}
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
+  await spawn($, 'L')
+  await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'M' })
+  await spawn($, 'M')
+  await hire($, 'grep 조사', 'haiku', 'low', { tool_use_id: 'I', agentId: 'agent-L' })
+  await spawn($, 'I', 'claude-opus-5-5', 'agent-L')
+  await hire($, '[QA팀] 회귀', 'sonnet', 'low', { tool_use_id: 'Q' })
+  await spawn($, 'Q')
+  expect(prompts.L?.startsWith('x\n\n당신은 개발본부/백엔드팀의 팀장입니다')).toBe(true)
+  expect(prompts.L).toContain('.chairman/개발본부/백엔드팀.md')
+  expect(prompts.L).toContain('Hire an intern only when ALL of these hold')
+  expect(prompts.L?.endsWith(REPORT_FORMAT)).toBe(true)
+  expect(prompts.M).toBe(`x\n\n${REPORT_FORMAT}`)
+  expect(prompts.I).toBe(`x\n\n${REPORT_FORMAT}`)
+  expect(prompts.Q).toBe(`x\n\n${STRINGS.ko.soloNote('QA팀')}\n\n${REPORT_FORMAT}`)
+  expect(prompts.Q).not.toContain('Intern hiring criteria')
+  await $.command.run({ ...RUN, args: 'off' })
+  await spawn($, 'Z')
+  expect(prompts.Z).toBe('x')
+})
+
+test('a staff-1 value is carried over to staff-2 with positions and titles mapped', KO, async ($, on) => {
+  engine(on)
+  const legacy = [
+    { id: 'o1', name: '민준', department: '개발본부/백엔드팀', division: '개발본부', team: '백엔드팀', task: 'API', model: 'opus', effort: 'high', rank: '부장', years: '5년차', isLead: true, status: 'done' },
+    { id: 'o2', name: '서연', department: '개발본부/프론트엔드팀', division: '개발본부', team: '프론트엔드팀', task: '화면', model: 'sonnet', effort: 'low', rank: '과장', years: '1년차', isHead: true, status: 'done' },
+    { id: 'o3', name: '하준', department: '개발본부/프론트엔드팀', division: '개발본부', team: '프론트엔드팀', task: '스타일', effort: 'low', rank: '실장', years: '1년차', status: 'done' },
+  ]
+  const writes: unknown[] = []
+  on('state.get', async (_, e, next) => {
+    const got = (await next(e)) as unknown as { value: { value?: unknown; version: number } }
+    const address = e as { plugin?: string; key?: string }
+    if (address.plugin === 'chairman' && address.key === 'staff' && got.value.value === undefined) {
+      return { value: { ...got.value, value: { shape: 'staff-1', value: legacy } } } as never
+    }
+    return got as never
+  })
+  on('state.set', async (_, e, next) => {
+    const address = e as { plugin?: string; key?: string; value?: unknown }
+    if (address.plugin === 'chairman' && address.key === 'staff') writes.push(address.value)
+    return next(e)
+  })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  const text = await status($)
+  expect(text).toContain('민준 【상무】 5년차 · 팀장 ✓ API')
+  expect(text).toContain('서연 [과장] 1년차 · 본부장 ✓ 화면')
+  expect(text).toContain('하준 [미정] 1년차 ✓ 스타일')
+  const stored = JSON.stringify(writes[0])
+  expect(stored).toContain('staff-2')
+  expect(stored).toContain('"position":"teamLead"')
+  expect(stored).toContain('"position":"divisionHead"')
+  expect(stored).toContain('"titleKey":"vp"')
+  expect(stored).not.toContain('isLead')
+  expect(stored).not.toContain('isHead')
+})
+
+test('only a real position holder gets the lead brief; a lone regular a short note; unprefixed work the report format', EN, async ($, on) => {
+  const prompts: Record<string, string> = {}
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[Research] Read the code', 'sonnet', 'low', { tool_use_id: 'R1' })
+  await spawn($, 'R1')
+  await hire($, '[Research] Compare libraries', 'haiku', 'low', { tool_use_id: 'R2' })
+  await spawn($, 'R2')
+  await hire($, '[Docs] Fix the README', 'haiku', 'low', { tool_use_id: 'D1' })
+  await spawn($, 'D1')
+  await $.tool.call({ tool: 'Agent', description: 'tidy something', prompt: 'x', model: 'opus', effort: 'high', tool_use_id: 'G1' } as never)
+  await spawn($, 'G1')
+  await hire($, '[General Affairs] Order supplies', 'opus', 'high', { tool_use_id: 'G2' })
+  await spawn($, 'G2')
+  expect(prompts.R2).toBe(`x\n\n${REPORT_FORMAT}`)
+  expect(prompts.D1).toBe(`x\n\n${STRINGS.en.soloNote('Docs')}\n\n${REPORT_FORMAT}`)
+  expect(prompts.D1).toContain('"[Docs] (intern) <task>"')
+  expect(prompts.G1).toBe(`x\n\n${REPORT_FORMAT}`)
+  expect(prompts.G2).toBe(`x\n\n${REPORT_FORMAT}`)
+  await hire($, '[Research] (lead) Plan the survey', 'haiku', 'low', { tool_use_id: 'R3' })
+  await spawn($, 'R3')
+  expect(prompts.R3).toContain('You are the Team Lead of Research.')
+  expect(prompts.R3).toContain('Hire an intern only when ALL of these hold')
+  expect(prompts.R3?.endsWith(REPORT_FORMAT)).toBe(true)
 })

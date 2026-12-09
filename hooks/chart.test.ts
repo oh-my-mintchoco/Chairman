@@ -10,10 +10,15 @@ import {
   isIntern,
   knownIcon,
   leaderOf,
+  positionOfWord,
+  positionsOf,
   rankBadge,
   splitPath,
-  TIER_STYLES,
-  tierStyleOf,
+  TITLE_KEYS,
+  TITLE_ORDER,
+  TITLE_STYLES,
+  titleOf,
+  titleStyleOf,
   topOf,
   outranks,
   parseDepartment,
@@ -31,9 +36,9 @@ import {
 import { matchFire, matchUnit, withoutUnit } from './office'
 import { findPartner, isEngageable, isGated, PARTNERS, partnerArgv, partnerInputError, partnerRegistry, detectPartnerCommand, TASK_SLOT } from './partners'
 import type { PartnerSpec } from './partners'
-import { chairmanSection, LOCALES, localeFromName, normalizeLocale, resolveLocale, STRINGS, stringsOf } from './i18n'
+import { chairmanSection, leadBrief, LOCALES, localeFromName, normalizeLocale, REPORT_FORMAT, resolveLocale, spawnAddendum, STRINGS, stringsOf } from './i18n'
 
-const MODEL_OF: Record<string, string> = { 사원: 'haiku', 과장: 'sonnet', 부장: 'opus', 이사: 'fable', Staff: 'haiku', Manager: 'sonnet', Director: 'opus', Executive: 'fable' }
+const MODEL_OF: Record<string, string> = { 사원: 'haiku', 과장: 'sonnet', 부장: 'opus', 전무: 'fable', Associate: 'haiku', Manager: 'sonnet', Director: 'opus', SVP: 'fable' }
 
 function employee(id: string, department: string, task: string, status: ChairmanEmployee['status'], rank = '부장', years = '5년차'): ChairmanEmployee {
   const model = MODEL_OF[rank]
@@ -46,7 +51,7 @@ const OFFICE: ChairmanOffice = {
     employee('1', '개발팀', '로그인 API 구현', 'working'),
     employee('2', '개발팀', '테스트 정리', 'done', '과장', '3년차'),
     employee('3', '리서치팀', '라이브러리 조사', 'working', '사원', '1년차'),
-    employee('4', 'QA팀', '회귀 테스트', 'failed', '이사', '10년차'),
+    employee('4', 'QA팀', '회귀 테스트', 'failed', '전무', '10년차'),
   ],
   hired: { 개발팀: 2, 리서치팀: 1, QA팀: 1 },
 }
@@ -96,14 +101,32 @@ describe('width', () => {
 })
 
 describe('mapping', () => {
-  test('rank follows the model', () => {
-    expect(rankOf('haiku', 'ko')).toBe('사원')
-    expect(rankOf('sonnet', 'ko')).toBe('과장')
-    expect(rankOf('opus', 'ko')).toBe('부장')
-    expect(rankOf('fable', 'ko')).toBe('이사')
-    expect(rankOf('claude-opus-5-5', 'ko')).toBe('부장')
-    expect(rankOf(undefined, 'ko')).toBe('실장')
-    expect(rankOf('inherit', 'ko')).toBe('실장')
+  test('the model sets the band and the effort sets the sub-title', () => {
+    const ladder: Record<string, readonly string[]> = {
+      ko: ['사원', '대리', '과장', '차장', '부장', '상무', '전무', '부사장'],
+      en: ['Associate', 'Senior Associate', 'Manager', 'Senior Manager', 'Director', 'VP', 'SVP', 'EVP'],
+      ja: ['社員', '主任', '課長', '次長', '部長', '常務', '専務', '副社長'],
+      'zh-CN': ['专员', '高级专员', '经理', '高级经理', '总监', '副总裁', '高级副总裁', '执行副总裁'],
+    }
+    for (const locale of LOCALES) {
+      const names = ladder[locale] ?? []
+      ;(['haiku', 'sonnet', 'opus', 'fable'] as const).forEach((model, band) => {
+        expect(rankOf(model, 'low', locale)).toBe(names[band * 2])
+        expect(rankOf(model, 'medium', locale)).toBe(names[band * 2])
+        for (const effort of ['high', 'xhigh', 'max']) expect(rankOf(model, effort, locale)).toBe(names[band * 2 + 1])
+      })
+    }
+    expect(TITLE_KEYS.map(key => TITLE_ORDER[key])).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(rankOf('claude-opus-5-5', 'xhigh', 'ko')).toBe('상무')
+    expect(rankOf(undefined, 'high', 'ko')).toBe('미정')
+    expect(rankOf('inherit', 'high', 'ko')).toBe('미정')
+    expect(rankOf('inherit', 'high', 'ko', 'claude-sonnet-5')).toBe('차장')
+    expect(rankOf(undefined, undefined, 'ko', 'claude-fable-5')).toBe('전무')
+    expect(rankOf('mystery', 'max', 'en')).toBe('Unassigned')
+    expect(rankOf('opus', 7, 'ko')).toBe('부장')
+    expect(titleOf('haiku', undefined)).toBe('associate')
+    expect(titleOf('fable', 'MAX')).toBe('evp')
+    expect([stringsOf('ja').unsetRank, stringsOf('zh-CN').unsetRank]).toEqual(['未定', '待定'])
   })
 
   test('years follow the effort', () => {
@@ -113,6 +136,7 @@ describe('mapping', () => {
     expect(yearsOf('xhigh', 'ko')).toBe('7년차')
     expect(yearsOf('max', 'ko')).toBe('10년차')
     expect(yearsOf(undefined, 'ko')).toBe('신입')
+    expect(yearsOf(5, 'ko')).toBe('신입')
   })
 
   test('department prefix is parsed', () => {
@@ -133,7 +157,7 @@ describe('renderChart', () => {
     expect(boxRow).toContain('│ 🔍 리서치팀 │')
     expect(boxRow).toContain('│ 🧪 QA팀 │')
     expect(lines.some(line => line.includes('👔 사장 (나)'))).toBe(true)
-    expect(lines.some(line => /^ +├ 【부장】 5년차 팀장 ● 로그인 API 구현$/.test(line))).toBe(true)
+    expect(lines.some(line => /^ +├ 【부장】 5년차 · 팀장 ● 로그인 API 구현$/.test(line))).toBe(true)
     expect(lines.some(line => /^ +└ \[과장\] 3년차 ✓ 테스트 정리$/.test(line))).toBe(true)
     expect(lines.some(line => /│ +│ 🔍 리서치팀 \(근무중 1 · 완료 0 · 누적 1명\)$/.test(line))).toBe(true)
     for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(100)
@@ -166,7 +190,7 @@ describe('renderChart', () => {
     const lines = renderChart(OFFICE, 100, 'ko')
     const bottom = lines.find(line => line.includes('┬') && line.startsWith('└')) ?? ''
     const devStem = bottom.indexOf('┬')
-    const devRow = lines.find(line => line.includes('【부장】 5년차 팀장 ● 로그인 API 구현')) ?? ''
+    const devRow = lines.find(line => line.includes('【부장】 5년차 · 팀장 ● 로그인 API 구현')) ?? ''
     expect(devRow[devStem]).toBe('├')
   })
 
@@ -183,7 +207,7 @@ describe('renderChart', () => {
     const lines = renderChart(OFFICE, 30, 'ko')
     expect(lines[1]).toBe('👔 사장 (나)')
     expect(lines[2]).toBe('├─ 💻 개발팀 (근무중 1 · 완료…')
-    expect(lines[3]?.startsWith('│   ├─ 【부장】 5년차 팀장  ●')).toBe(true)
+    expect(lines[3]?.startsWith('│   ├─ 【부장】 5년차 · 팀장')).toBe(true)
     expect(lines[lines.length - 2]).toBe('└─ 🧪 QA팀 (근무중 0 · 완료 0…')
     for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(30)
   })
@@ -199,7 +223,9 @@ describe('locales', () => {
   test('every locale fills every rank, years and department label', () => {
     for (const locale of LOCALES) {
       const s = stringsOf(locale)
-      expect(Object.values(s.ranks).every(Boolean)).toBe(true)
+      expect(TITLE_KEYS.every(key => s.titles[key] !== '')).toBe(true)
+      expect(new Set(Object.values(s.titles)).size).toBe(8)
+      expect(new Set(Object.values(s.positions)).size).toBe(5)
       expect(Object.values(s.years).every(Boolean)).toBe(true)
       expect(Object.values(s.departments).every(Boolean)).toBe(true)
       expect(s.fallbackDepartment).not.toBe('')
@@ -209,17 +235,17 @@ describe('locales', () => {
   })
 
   test('English labels', () => {
-    expect(rankOf('haiku', 'en')).toBe('Staff')
-    expect(rankOf('sonnet', 'en')).toBe('Manager')
-    expect(rankOf('opus', 'en')).toBe('Director')
-    expect(rankOf('fable', 'en')).toBe('Executive')
-    expect(rankOf(undefined, 'en')).toBe('Chief of Staff')
+    expect(rankOf('haiku', 'low', 'en')).toBe('Associate')
+    expect(rankOf('sonnet', 'high', 'en')).toBe('Senior Manager')
+    expect(rankOf('opus', 'medium', 'en')).toBe('Director')
+    expect(rankOf('fable', 'max', 'en')).toBe('EVP')
+    expect(rankOf(undefined, 'low', 'en')).toBe('Unassigned')
     expect(yearsOf('low', 'en')).toBe('1y')
     expect(yearsOf('max', 'en')).toBe('10y')
     expect(yearsOf(undefined, 'en')).toBe('new hire')
     expect(parseDepartment('plain task', 'en')).toEqual({ department: 'General Affairs', division: 'General Affairs', task: 'plain task' })
-    expect(rankOf('opus', 'ja')).toBe('部長')
-    expect(rankOf('fable', 'zh-CN')).toBe('董事')
+    expect(rankOf('opus', 'low', 'ja')).toBe('部長')
+    expect(rankOf('fable', 'high', 'zh-CN')).toBe('执行副总裁')
   })
 
   test('department prefixes parse in any language and bracket style', () => {
@@ -270,21 +296,27 @@ describe('locales', () => {
   test('the system prompt section follows the locale and keeps the user-rules override', () => {
     const en = chairmanSection('en')
     expect(en).toContain('`[Engineering] Implement the login API`')
-    expect(en).toContain('| opus | Director |')
-    expect(en).toContain('| max | 10y |')
+    expect(en).toContain('| opus | Director | VP |')
+    expect(en).toContain('max 10y')
     expect(en).toContain('filed under General Affairs')
     expect(en).toContain('NOT a ceiling')
     expect(en).toContain('always override these tables')
     const ko = chairmanSection('ko')
+    expect(ko).toContain('## Positions (직책)')
+    expect(ko).toContain('| 팀장 | (팀장) or (lead) |')
+    expect(ko).toContain('| 본부장 | (본부장) or (head) |')
+    expect(ko).toContain('| 총괄 | (총괄) or (coordinator) | never')
     expect(ko).toContain('# Chairman mode (사장 모드)')
     expect(ko).toContain('`[개발팀] 로그인 API 구현`')
-    expect(ko).toContain('| fable | 이사 |')
-    expect(ko).toContain('| unspecified | 신입 |')
+    expect(ko).toContain('| fable | 전무 | 부사장 |')
+    expect(ko).toContain('unset 신입')
+    expect(ko).toContain('an unknown model shows 미정')
     expect(ko).toContain('filed under 총무팀')
     expect(ko).toContain('NOT a ceiling')
     expect(ko).toContain('always override these tables')
-    expect(chairmanSection('ja')).toContain('| low | 1年目 |')
-    expect(chairmanSection('zh-CN')).toContain('| sonnet | 经理 |')
+    expect(chairmanSection('ja')).toContain('low 1年目')
+    expect(chairmanSection('zh-CN')).toContain('| sonnet | 经理 | 高级经理 |')
+    for (const locale of LOCALES) expect(chairmanSection(locale).trimEnd().endsWith('level those rules forbid.')).toBe(true)
     for (const locale of LOCALES) expect(STRINGS[locale].reminder).toContain('CLAUDE.md')
     expect(STRINGS.en.reminder).toContain('Chairman mode, which the user turned on, asks you to set effort on every Agent call')
     expect(STRINGS.ko.reminder).toContain('사용자가 켠 사장 모드가')
@@ -292,23 +324,27 @@ describe('locales', () => {
 })
 
 describe('scouts', () => {
-  test('a higher model outranks the chairman, the same or lower does not', () => {
-    expect(outranks('fable', 'claude-opus-5-5')).toBe(true)
-    expect(outranks('claude-opus-5-5', 'claude-sonnet-5')).toBe(true)
-    expect(outranks('opus', 'claude-opus-5-5')).toBe(false)
-    expect(outranks('haiku', 'claude-opus-5-5')).toBe(false)
-    expect(outranks('mystery', 'claude-opus-5-5')).toBe(false)
+  test('a higher band, or the same band with more effort, outranks the chairman', () => {
+    expect(outranks({ model: 'fable' }, { model: 'claude-opus-5-5' })).toBe(true)
+    expect(outranks({ model: 'claude-opus-5-5', effort: 'low' }, { model: 'claude-sonnet-5', effort: 'max' })).toBe(true)
+    expect(outranks({ model: 'opus' }, { model: 'claude-opus-5-5' })).toBe(false)
+    expect(outranks({ model: 'haiku', effort: 'max' }, { model: 'claude-opus-5-5', effort: 'low' })).toBe(false)
+    expect(outranks({ model: 'mystery' }, { model: 'claude-opus-5-5' })).toBe(false)
+    expect(outranks({ model: 'opus', effort: 'xhigh' }, { model: 'claude-opus-5-5', effort: 'high' })).toBe(true)
+    expect(outranks({ model: 'opus', effort: 'high' }, { model: 'claude-opus-5-5', effort: 'high' })).toBe(false)
+    expect(outranks({ model: 'opus', effort: 'max' }, { model: 'claude-opus-5-5' })).toBe(false)
+    expect(outranks({ model: 'opus', effort: 'max' }, { model: 'claude-opus-5-5', effort: 9 })).toBe(false)
   })
 
   test('a scout carries a badge and is counted in the header', () => {
     const office: ChairmanOffice = {
       isOn: true,
-      staff: [{ ...employee('1', '개발팀', '어려운 일', 'working', '이사', '10년차'), isScout: true }],
+      staff: [{ ...employee('1', '개발팀', '어려운 일', 'working', '전무', '10년차'), isScout: true }],
       hired: {},
     }
     const lines = renderChart(office, 100, 'ko')
     expect(lines[0]).toContain('⭐ 스카우트 1')
-    expect(lines.some(line => line.includes('⭐★이사★ 10년차 ● 어려운 일'))).toBe(true)
+    expect(lines.some(line => line.includes('⭐☆전무☆ 10년차 ● 어려운 일'))).toBe(true)
   })
 })
 
@@ -331,8 +367,10 @@ describe('names', () => {
     }
     expect(renderChart(office, 100, 'ko').some(line => line.includes('민준 【부장】 5년차 ✓ 로그인 API 구현'))).toBe(true)
     const report = { id: '1', name: '민준', department: '개발팀', task: '로그인 API 구현', model: 'opus', effort: 'high', status: 'done' as const, seq: 1 }
-    expect(reportText(report, 'ko')).toBe('📨 보고: 개발팀 민준 【부장】 5년차 — 로그인 API 구현')
-    expect(reportText({ ...report, name: 'Alex', department: 'Engineering' }, 'en')).toBe('📨 Reporting: Engineering Alex 【Director】 5y — 로그인 API 구현')
+    expect(reportText(report, 'ko')).toBe('📨 보고: 개발팀 민준 【상무】 5년차 — 로그인 API 구현')
+    expect(reportText({ ...report, name: 'Alex', department: 'Engineering' }, 'en')).toBe('📨 Reporting: Engineering Alex 【VP】 5y — 로그인 API 구현')
+    expect(reportText({ ...report, model: undefined, effort: undefined }, 'ko', {}, 'claude-sonnet-5')).toBe('📨 보고: 개발팀 민준 [과장] 신입 — 로그인 API 구현')
+    expect(reportText({ ...report, titleKey: 'director' }, 'ko')).toBe('📨 보고: 개발팀 민준 【부장】 5년차 — 로그인 API 구현')
   })
 })
 
@@ -347,7 +385,7 @@ describe('reporting', () => {
 
   test('report lines sit under the header, newest first', () => {
     const lines = renderChart(reported, 120, 'ko')
-    expect(lines[1]).toBe('📨 보고: QA팀 ★이사★ 10년차 — 회귀 테스트 ✗ 실패')
+    expect(lines[1]).toBe('📨 보고: QA팀 ★부사장★ 10년차 — 회귀 테스트 ✗ 실패')
     expect(lines[2]).toBe('📨 보고: 개발팀 [과장] 3년차 — 테스트 정리')
   })
 
@@ -479,13 +517,28 @@ describe('pane layout', () => {
 })
 
 describe('divisions and teams', () => {
-  test('a prefix parses 1, 2 and 3+ levels, with role markers', () => {
+  test('a prefix parses 1, 2 and 3+ levels, with position and intern markers', () => {
     expect(parseDepartment('[QA팀] 회귀', 'ko')).toEqual({ department: 'QA팀', division: 'QA팀', task: '회귀' })
     expect(parseDepartment('[개발본부/백엔드팀] API', 'ko')).toEqual({ department: '개발본부/백엔드팀', division: '개발본부', team: '백엔드팀', task: 'API' })
     expect(parseDepartment('[개발본부 / 백엔드팀 / 결제] 정산', 'ko')).toEqual({ department: '개발본부/백엔드팀/결제', division: '개발본부', team: '백엔드팀/결제', task: '정산' })
-    expect(parseDepartment('[Eng/Backend] (lead) API', 'en')).toMatchObject({ team: 'Backend', role: 'lead', task: 'API' })
-    expect(parseDepartment('[개발본부] (부서장) 총괄', 'ko')).toMatchObject({ role: 'head', task: '총괄' })
-    expect(parseDepartment('[QA팀] (알바) 로그 정리', 'ko')).toMatchObject({ role: 'intern', task: '로그 정리' })
+    expect(parseDepartment('[Eng/Backend] (lead) API', 'en')).toMatchObject({ team: 'Backend', position: 'teamLead', task: 'API' })
+    expect(parseDepartment('[개발본부] (부서장) 총괄', 'ko')).toMatchObject({ position: 'divisionHead', task: '총괄' })
+    expect(parseDepartment('[개발본부] (head) 총괄', 'en')).toMatchObject({ position: 'divisionHead' })
+    expect(parseDepartment('[QA팀] (알바) 로그 정리', 'ko')).toMatchObject({ intern: true, task: '로그 정리' })
+    expect(parseDepartment('[QA팀] (알바) 로그 정리', 'ko').position).toBeUndefined()
+    expect(parseDepartment('[개발본부/백엔드팀] (팀장) API', 'ja')).toMatchObject({ position: 'teamLead', task: 'API' })
+    expect(parseDepartment('[開発本部] （本部長） 全体', 'ja')).toMatchObject({ position: 'divisionHead', task: '全体' })
+    expect(parseDepartment('[研发中心] (总协调) 协调', 'zh-CN')).toMatchObject({ position: 'coordinator' })
+    expect(parseDepartment('[Eng] (Group Coordinator) sync', 'en')).toMatchObject({ position: 'coordinator', task: 'sync' })
+    const words: readonly [string, string][] = [
+      ['대표', 'affiliateCeo'], ['President', 'affiliateCeo'], ['代表', 'affiliateCeo'], ['总经理', 'affiliateCeo'], ['president', 'affiliateCeo'],
+      ['본부장', 'divisionHead'], ['Division Head', 'divisionHead'], ['本部长', 'divisionHead'], ['部門長', 'divisionHead'], ['部门负责人', 'divisionHead'],
+      ['실장', 'officeHead'], ['Office Head', 'officeHead'], ['室長', 'officeHead'], ['室主任', 'officeHead'], ['office', 'officeHead'],
+      ['팀장', 'teamLead'], ['Team Lead', 'teamLead'], ['リーダー', 'teamLead'], ['组长', 'teamLead'],
+      ['총괄', 'coordinator'], ['統括', 'coordinator'], ['coordinator', 'coordinator'],
+    ]
+    for (const [word, position] of words) expect(positionOfWord(word)).toBe(position)
+    expect(positionOfWord('부장')).toBeUndefined()
     expect(parseDepartment('[QA팀] (중요) 회귀', 'ko')).toEqual({ department: 'QA팀', division: 'QA팀', task: '(중요) 회귀' })
     expect(splitPath('a/b/c')).toEqual({ division: 'a', team: 'b/c' })
   })
@@ -495,7 +548,7 @@ describe('divisions and teams', () => {
     staff: [
       { ...employee('1', '개발본부/백엔드팀', 'API', 'working'), division: '개발본부', team: '백엔드팀' },
       { ...employee('2', '개발본부/백엔드팀', 'DB', 'done', '과장', '3년차'), division: '개발본부', team: '백엔드팀' },
-      { ...employee('3', '개발본부/프론트엔드팀', '화면', 'working', '이사', '10년차'), division: '개발본부', team: '프론트엔드팀' },
+      { ...employee('3', '개발본부/프론트엔드팀', '화면', 'working', '전무', '10년차'), division: '개발본부', team: '프론트엔드팀' },
       employee('4', 'QA팀', '회귀', 'failed', '사원', '1년차'),
       employee('5', '개발팀', '예전 직원', 'done'),
     ],
@@ -510,8 +563,8 @@ describe('divisions and teams', () => {
     expect(lines.some(line => line.includes('💻 개발본부 (근무중 2 · 완료 1 · 누적 3명)'))).toBe(true)
     expect(lines.some(line => /├ 백엔드팀 \(근무중 1 · 완료 1 · 누적 2명\)$/.test(line))).toBe(true)
     expect(lines.some(line => /└ 프론트엔드팀 \(근무중 1 · 완료 0 · 누적 1명\)$/.test(line))).toBe(true)
-    expect(lines.some(line => /│ ├ 【부장】 5년차 팀장 ● API$/.test(line))).toBe(true)
-    expect(lines.some(line => /  └ ★이사★ 10년차 부서장 ● 화면$/.test(line))).toBe(true)
+    expect(lines.some(line => /│ ├ 【부장】 5년차 · 팀장 ● API$/.test(line))).toBe(true)
+    expect(lines.some(line => /  └ ☆전무☆ 10년차 · 본부장 ● 화면$/.test(line))).toBe(true)
     expect(lines.some(line => line.includes('예전 직원'))).toBe(true)
     expect(lines[0]).toContain('부서 3')
     for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(140)
@@ -524,9 +577,9 @@ describe('divisions and teams', () => {
     expect(lines[1]).toBe('👔 사장 (나)')
     expect(lines.some(line => line.startsWith('├─ 💻 개발본부 (근무중 2 · 완료 1'))).toBe(true)
     expect(lines.some(line => line.startsWith('│   ├─ 백엔드팀 (근무중 1 · 완료 1'))).toBe(true)
-    expect(lines.some(line => line.startsWith('│   │   ├─ 【부장】 5년차 팀장'))).toBe(true)
+    expect(lines.some(line => line.startsWith('│   │   ├─ 【부장】 5년차 · 팀장'))).toBe(true)
     expect(lines.some(line => line.startsWith('│   └─ 프론트엔드팀'))).toBe(true)
-    expect(lines.some(line => line.startsWith('│       └─ ★이사★ 10년차 부서장'))).toBe(true)
+    expect(lines.some(line => line.startsWith('│       └─ ☆전무☆ 10년차 · 본부장'))).toBe(true)
     for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(38)
   })
 
@@ -556,6 +609,9 @@ describe('leads, heads and interns', () => {
     const list = [opus('a'), opus('b', { model: 'fable' }), opus('c', { model: 'fable' })]
     expect(topOf(list, () => false)?.id).toBe('b')
     expect(topOf([...list, opus('d', { model: 'haiku', isLead: true })], one => one.isLead === true)?.id).toBe('d')
+    expect(topOf([opus('a', { effort: 'medium' }), opus('b', { effort: 'high' })], () => false)?.id).toBe('b')
+    expect(topOf([opus('u', { model: undefined }), opus('h', { model: 'haiku' })], () => false)?.id).toBe('h')
+    expect(leaderOf([opus('a'), opus('d', { model: 'haiku', position: 'teamLead' })], '개발본부/백엔드팀')?.id).toBe('d')
     expect(leaderOf(list, '개발본부/백엔드팀')?.id).toBe('b')
     expect(topOf([opus('i', { tier: 'intern', model: 'fable' }), opus('a')], () => false)?.id).toBe('a')
   })
@@ -566,7 +622,7 @@ describe('leads, heads and interns', () => {
       staff: [
         opus('1'),
         opus('2', { model: 'sonnet', rank: '과장' }),
-        { ...opus('3', { model: 'fable', rank: '이사' }), department: '개발본부/프론트엔드팀', team: '프론트엔드팀' },
+        { ...opus('3', { model: 'fable', rank: '전무' }), department: '개발본부/프론트엔드팀', team: '프론트엔드팀' },
         { ...opus('4', { model: 'sonnet', rank: '과장' }), department: '개발본부/프론트엔드팀', team: '프론트엔드팀' },
         employee('5', 'QA팀', 'x', 'working'),
         employee('6', 'QA팀', 'y', 'working', '과장', '3년차'),
@@ -575,15 +631,68 @@ describe('leads, heads and interns', () => {
     }
     const rows = renderChartRows(office, 160, 'ko')
     const text = rows.map(row => row.text)
-    expect(text.some(line => line.includes('★이사★ 5년차 부서장 ● 3'))).toBe(true)
-    expect(text.some(line => line.includes('【부장】 5년차 팀장 ● 1'))).toBe(true)
-    expect(text.some(line => line.includes('[과장] 5년차 팀장'))).toBe(false)
-    expect(text.filter(line => line.includes('부서장')).length).toBe(1)
-    expect(text.some(line => line.includes('【부장】 5년차 팀장 ● x'))).toBe(true)
-    const head = rows.find(row => row.text.includes('부서장'))?.segments.find(one => one.text === '부서장')
+    expect(text.some(line => line.includes('☆전무☆ 5년차 · 본부장 ● 3'))).toBe(true)
+    expect(text.some(line => line.includes('【부장】 5년차 · 팀장 ● 1'))).toBe(true)
+    expect(text.some(line => line.includes('[과장] 5년차 · 팀장'))).toBe(false)
+    expect(text.filter(line => line.includes('본부장')).length).toBe(1)
+    expect(text.some(line => line.includes('【부장】 5년차 · 팀장 ● x'))).toBe(true)
+    const head = rows.find(row => row.text.includes('본부장'))?.segments.find(one => one.text === '본부장')
     const lead = rows.find(row => row.text.includes('팀장 ● 1'))?.segments.find(one => one.text === '팀장')
-    expect(head?.color).toBe('warning')
-    expect(lead?.color).toBe('claude')
+    expect(head).toMatchObject({ color: 'permission', bold: true })
+    expect(lead).toMatchObject({ color: 'claude', bold: true })
+    for (const row of rows) expect(row.text.split(' · 본부장').length + row.text.split(' · 팀장').length).toBeLessThanOrEqual(3)
+  })
+
+  test('an explicit position beats the auto pick, one badge per person, and each threshold holds', () => {
+    const sonnet = (id: string, team: string, extra: Partial<ChairmanEmployee> = {}): ChairmanEmployee => ({
+      ...employee(id, `개발본부/${team}`, id, 'working', '과장'),
+      division: '개발본부',
+      team,
+      ...extra,
+    })
+    const marked: ChairmanEmployee[] = [
+      { ...opus('boss'), effort: 'high' },
+      opus('b2'),
+      sonnet('s1', '프론트엔드팀', { position: 'divisionHead' }),
+      sonnet('s2', '프론트엔드팀'),
+    ]
+    const positions = positionsOf({ staff: marked, hired: {} })
+    expect(positions.get('s1')).toBe('divisionHead')
+    expect(positions.get('boss')).toBe('teamLead')
+    expect(positions.get('s2')).toBeUndefined()
+    expect([...positions.values()].filter(one => one === 'divisionHead').length).toBe(1)
+    const text = renderChart({ isOn: true, staff: marked, hired: {} }, 200, 'ko')
+    expect(text.some(line => line.includes('[과장] 5년차 · 본부장 ● s1'))).toBe(true)
+    expect(text.some(line => line.includes('· 본부장') && line.includes('· 팀장'))).toBe(false)
+    const auto = positionsOf({ staff: [opus('a'), { ...opus('top', { model: 'fable' }) }, sonnet('c', '프론트엔드팀')], hired: {} })
+    expect(auto.get('top')).toBe('divisionHead')
+    expect(auto.get('a')).toBeUndefined()
+    expect(positionsOf({ staff: [opus('solo')], hired: {} }).size).toBe(0)
+    expect(positionsOf({ staff: [opus('solo'), sonnet('f', '프론트엔드팀')], hired: {} }).get('solo')).toBe('divisionHead')
+    const oneTeam = positionsOf({ staff: [opus('one'), opus('two', { model: 'sonnet' })], hired: {} })
+    expect([...oneTeam.entries()]).toEqual([['one', 'teamLead']])
+    expect(positionsOf({ staff: [opus('one'), opus('two', { model: 'sonnet' })], hired: { '개발본부/프론트엔드팀': 1 } }).get('one')).toBe('divisionHead')
+    const single = positionsOf({ staff: [employee('q1', 'QA팀', 'x', 'working'), employee('q2', 'QA팀', 'y', 'working', '과장')], hired: {} })
+    expect(single.get('q1')).toBe('teamLead')
+    expect(positionsOf({ staff: [employee('q1', 'QA팀', 'x', 'working')], hired: {} }).size).toBe(0)
+    const withIntern = positionsOf({ staff: [employee('q1', 'QA팀', 'x', 'working'), { ...employee('i1', 'QA팀', 'i', 'working', '사원'), tier: 'intern', parentId: 'q1' }], hired: {} })
+    expect(withIntern.get('q1')).toBe('teamLead')
+    const headInSingle = positionsOf({
+      staff: [
+        { ...employee('h1', 'QA팀', 'x', 'working', '사원'), position: 'divisionHead' },
+        { ...employee('o1', 'QA팀', 'y', 'working'), effort: 'high' },
+      ],
+      hired: {},
+    })
+    expect([...headInSingle.entries()]).toEqual([['h1', 'divisionHead']])
+    const rendered = renderChart({ isOn: true, staff: [{ ...employee('h1', 'QA팀', 'x', 'working', '사원'), position: 'divisionHead' }, employee('o1', 'QA팀', 'y', 'working')], hired: {} }, 120, 'ko')
+    expect(rendered.filter(line => line.includes(' · 본부장') || line.includes(' · 팀장')).length).toBe(1)
+    const legacy = positionsOf({ staff: [employee('h', 'QA팀', 'x', 'working', '사원'), { ...employee('l', 'QA팀', 'y', 'working'), isHead: true }], hired: {} })
+    expect(legacy.get('l')).toBe('divisionHead')
+    const last = positionsOf({ staff: [{ ...employee('c1', 'QA팀', 'x', 'working'), position: 'coordinator' }, { ...employee('c2', '개발팀', 'y', 'working', '사원'), position: 'coordinator' }], hired: {} })
+    expect([...last.entries()]).toEqual([['c2', 'coordinator']])
+    const unknown = positionsOf({ staff: [employee('u1', 'QA팀', 'x', 'working', '미정'), employee('u2', 'QA팀', 'y', 'working', '미정')], hired: {} })
+    expect(unknown.size).toBe(0)
   })
 
   test('interns hang under their lead with a light tag, and count apart', () => {
@@ -610,17 +719,49 @@ describe('leads, heads and interns', () => {
   })
 })
 
-describe('tiers', () => {
-  test('each model tier has its own style and wrapper', () => {
-    const keys = Object.keys(TIER_STYLES) as (keyof typeof TIER_STYLES)[]
-    expect(new Set(keys.map(key => JSON.stringify(TIER_STYLES[key]))).size).toBe(keys.length)
-    expect(rankBadge('사원', 'haiku')).toBe('[사원]')
-    expect(rankBadge('과장', 'sonnet')).toBe('[과장]')
-    expect(rankBadge('실장', undefined)).toBe('[실장]')
-    expect(rankBadge('부장', 'opus')).toBe('【부장】')
-    expect(rankBadge('이사', 'fable')).toBe('★이사★')
-    expect(tierStyleOf('haiku').rank.bold).toBeUndefined()
-    expect(tierStyleOf('fable').rank).toEqual({ bold: true, color: 'permission' })
+describe('titles', () => {
+  test('each title has its own style and wrapper, and the upper sub-title adds weight', () => {
+    const keys = Object.keys(TITLE_STYLES) as (keyof typeof TITLE_STYLES)[]
+    expect(keys.length).toBe(9)
+    expect(new Set(keys.map(key => JSON.stringify(TITLE_STYLES[key]))).size).toBe(keys.length)
+    expect(rankBadge('사원', 'associate')).toBe('[사원]')
+    expect(rankBadge('대리', 'senior-associate')).toBe('[대리]')
+    expect(rankBadge('과장', 'manager')).toBe('[과장]')
+    expect(rankBadge('차장', 'senior-manager')).toBe('[차장]')
+    expect(rankBadge('미정', undefined)).toBe('[미정]')
+    expect(rankBadge('부장', 'director')).toBe('【부장】')
+    expect(rankBadge('상무', 'vp')).toBe('【상무】')
+    expect(rankBadge('전무', 'svp')).toBe('☆전무☆')
+    expect(rankBadge('부사장', 'evp')).toBe('★부사장★')
+    expect(titleStyleOf('associate').rank.bold).toBeUndefined()
+    expect(titleStyleOf('senior-associate').rank).toEqual({ bold: true })
+    expect(titleStyleOf('manager')).toMatchObject({ name: { bold: true }, rank: { bold: true } })
+    expect(titleStyleOf('senior-manager').rank).toEqual({ bold: true, color: 'suggestion' })
+    expect(titleStyleOf('director')).toMatchObject({ name: { bold: true }, rank: { bold: true, color: 'claude' } })
+    expect(titleStyleOf('vp').name).toEqual({ bold: true, color: 'claude' })
+    expect(titleStyleOf('svp').rank).toEqual({ color: 'permission' })
+    expect(titleStyleOf('evp').rank).toEqual({ bold: true, color: 'permission' })
+    expect(titleStyleOf(undefined).rank).toEqual({ bold: true, color: 'suggestion' })
+    expect(displayWidth('☆전무☆')).toBe(displayWidth('★전무★'))
+  })
+
+  test('every title row keeps its columns aligned', () => {
+    const office: ChairmanOffice = {
+      isOn: true,
+      staff: TITLE_KEYS.map((titleKey, i) => ({ ...employee(String(i), '개발팀', `t${i}`, 'working'), titleKey, rank: STRINGS.ko.titles[titleKey], name: `n${i}` })),
+      hired: {},
+    }
+    for (const width of [160, 40]) {
+      for (const row of renderChartRows(office, width, 'ko')) {
+        expect(row.segments.reduce((sum, one) => sum + displayWidth(one.text), 0)).toBe(displayWidth(row.text))
+        expect(displayWidth(row.text)).toBeLessThanOrEqual(width)
+      }
+    }
+    const rows = renderChart(office, 160, 'ko')
+    for (const key of TITLE_KEYS) {
+      const style = TITLE_STYLES[key]
+      expect(rows.some(line => line.includes(`${style.open}${STRINGS.ko.titles[key]}${style.close} 5년차`))).toBe(true)
+    }
   })
 
   test('a row styles name and rank by tier, years plain, and widths add up', () => {
@@ -633,7 +774,9 @@ describe('tiers', () => {
       expect(row.segments.reduce((sum, one) => sum + displayWidth(one.text), 0)).toBe(displayWidth(row.text))
     }
     const fable = renderChartRows(office, 120, 'ko').find(row => row.text.includes('n3'))
-    expect(fable?.segments.find(one => one.text === 'n3')).toMatchObject({ bold: true, color: 'permission' })
+    expect(fable?.segments.find(one => one.text === 'n3')).toMatchObject({ color: 'permission' })
+    const max = renderChartRows({ ...office, staff: [{ ...employee('m', '개발팀', 'tm', 'working', '전무'), effort: 'max', name: 'nm' }] }, 120, 'ko')
+    expect(max.find(row => row.text.includes('nm'))?.segments.find(one => one.text === 'nm')).toMatchObject({ bold: true, color: 'permission' })
     expect(fable?.segments.find(one => one.text.includes('5년차'))?.bold).toBeUndefined()
     const done = renderChartRows(office, 120, 'ko').find(row => row.text.includes('n0'))
     expect(done?.segments.find(one => one.text.includes('t0'))?.dim).toBe(true)
@@ -800,19 +943,25 @@ describe('office commands', () => {
 })
 
 describe('the system prompt section in every locale', () => {
-  test('it carries the intern criteria, the lead paragraphs, the context rules and company naming', () => {
+  const PARTNERS3 = [
+    { id: 'codex', displayName: 'Codex', vendor: 'OpenAI' },
+    { id: 'agy', displayName: 'Antigravity', vendor: 'Google' },
+    { id: 'gemini', displayName: 'Gemini CLI', vendor: 'Google' },
+  ]
+
+  test('it carries the ladder, positions, context rules and company naming, and leaves the lead paragraph to the office', () => {
     for (const locale of LOCALES) {
       const section = chairmanSection(locale)
       const s = STRINGS[locale]
-      expect(section).toContain('### Intern hiring criteria')
-      expect(section).toContain('Hire an intern only when ALL of these hold')
-      expect(section).toContain('Do NOT hire an intern for')
-      expect(section).toContain('at most about 3 concurrent interns per lead')
-      expect(section).toContain('### Standard paragraph for a team lead')
-      expect(section).toContain('### Standard paragraph for a department head')
-      expect(section).toContain(s.leadParagraph('<team>', '.chairman/<team>.md', false).split('\n')[2]?.slice(0, 6) ?? '')
+      expect(section).not.toContain('### Intern hiring criteria')
+      expect(section).not.toContain('Do NOT hire an intern for')
+      expect(section).not.toContain('### Standard paragraph')
+      expect(section).not.toContain(s.leadParagraph('<team>', '.chairman/<team>.md', 'teamLead').split('\n')[0] ?? '')
+      expect(section).toContain('The office appends the standard lead paragraph')
+      expect(section).toContain(`| ${s.positions.teamLead} | (${s.positions.teamLead}) or (lead) |`)
       expect(section).toContain('## Context distribution')
       expect(section).toContain('1. Report format.')
+      expect(section).toContain("The office appends this to every employee's prompt")
       expect(section).toContain('2. Handoff files.')
       expect(section).toContain("add a `.chairman/` line to that project's root .gitignore")
       expect(section).toContain('3. Keep specialists.')
@@ -822,22 +971,48 @@ describe('the system prompt section in every locale', () => {
       expect(section).toContain('## Safeguards')
       expect(section).toContain('At most 5 consecutive follow-up rounds')
       expect(chairmanSection(locale, true, [], 8)).toContain('At most 8 consecutive follow-up rounds')
-      for (const head of [false, true]) {
-        const paragraph = s.leadParagraph('개발본부/백엔드팀', '.chairman/개발본부/백엔드팀.md', head)
+      expect(section).toContain('Chairman mode, which the user turned on, asks you to set effort on every Agent call')
+      expect(section).not.toContain("user's explicit instruction to set effort")
+    }
+  })
+
+  test('the section stays within its size budget in every locale, auto on and off', () => {
+    for (const locale of LOCALES) {
+      for (const auto of [true, false]) expect(chairmanSection(locale, auto, PARTNERS3, 5).length).toBeLessThanOrEqual(12000)
+      expect(chairmanSection(locale, true, PARTNERS3, 5).length).toBeLessThanOrEqual(10500)
+    }
+  })
+
+  test('the lead brief carries the paragraph, the intern criteria and the report format', () => {
+    for (const locale of LOCALES) {
+      const s = STRINGS[locale]
+      for (const position of ['teamLead', 'divisionHead'] as const) {
+        const paragraph = s.leadParagraph('개발본부/백엔드팀', '.chairman/개발본부/백엔드팀.md', position)
         expect(paragraph).toContain('.chairman/개발본부/백엔드팀.md')
         expect(paragraph).toContain('.gitignore')
         expect(paragraph.split('\n').length).toBe(3)
         expect(paragraph).toContain('Intern hiring criteria')
+        expect(paragraph).toContain(s.positions[position])
         expect(paragraph).not.toContain('TaskStop')
       }
-      expect(section.split('Do NOT hire an intern for').length).toBe(2)
-      expect(section.length).toBeLessThan(11000)
-      expect(section).toContain('Chairman mode, which the user turned on, asks you to set effort on every Agent call')
-      expect(section).not.toContain("user's explicit instruction to set effort")
+      const brief = leadBrief(locale, '개발본부/백엔드팀', 'teamLead')
+      expect(brief).toContain('Hire an intern only when ALL of these hold')
+      expect(brief).toContain('Do NOT hire an intern for')
+      expect(brief).toContain('at most about 3 concurrent interns')
+      expect(brief).toContain(`${s.titles.associate} (haiku) or ${s.titles.manager} (sonnet)`)
+      const solo = spawnAddendum(locale, { unit: 'QA', solo: true })
+      expect(solo).toBe(`${s.soloNote('QA')}\n\n${REPORT_FORMAT}`)
+      expect(s.soloNote('QA').split('\n').length).toBe(2)
+      expect(s.soloNote('QA')).toContain('[QA]')
+      expect(s.soloNote('QA')).not.toContain('Intern hiring criteria')
+      const full = spawnAddendum(locale, { unit: '개발본부', position: 'divisionHead' })
+      expect(full).toContain('.chairman/개발본부.md')
+      expect(full.endsWith(REPORT_FORMAT)).toBe(true)
+      expect(spawnAddendum(locale)).toBe(REPORT_FORMAT)
     }
-    expect(chairmanSection('ko')).toContain('당신은 개발본부/백엔드팀의 팀장입니다')
-    expect(chairmanSection('ko')).toContain('당신은 개발본부의 부서장입니다')
-    expect(chairmanSection('en')).not.toContain('The same paragraph in English')
+    expect(leadBrief('ko', '개발본부/백엔드팀', 'teamLead')).toContain('당신은 개발본부/백엔드팀의 팀장입니다')
+    expect(leadBrief('ko', '개발본부', 'divisionHead')).toContain('당신은 개발본부의 본부장입니다')
+    expect(leadBrief('en', 'Eng', 'coordinator')).toContain('You are the Group Coordinator of Eng')
   })
 
   test('the cycle cap note counts up and then stops the run', () => {

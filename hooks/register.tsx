@@ -3,23 +3,28 @@ import type { CoreEngineInterface, Register, StateDollar, Timer } from 'claude-c
 
 import type { ChairmanCompany, ChairmanEmployee, ChairmanEngagement, ChairmanEngagementStatus, ChairmanOffice, ChairmanReport, ChairmanStatus } from '../types'
 import {
+  designatedOf,
+  effortLevelOf,
   isIntern,
   latestReports,
   leaderOf,
   outranks,
   placeOf,
   parseDepartment,
+  pickEffort,
   pickName,
-  rankOf,
+  positionsOf,
   companyTitle,
   renderChart,
   renderPaneRows,
   splitPath,
+  titleOf,
+  titleText,
   yearsOf,
 } from './chart'
 import type { ChartSegment } from './chart'
-import { OPTION_DEFAULT_LOCALE, chairmanSection, isLocale, localeFromName, reminderOf, resolveLocale, stringsOf } from './i18n'
-import type { Locale, SectionPartner } from './i18n'
+import { OPTION_DEFAULT_LOCALE, chairmanSection, isFallbackDepartment, isLocale, localeFromName, reminderOf, resolveLocale, spawnAddendum, stringsOf } from './i18n'
+import type { Locale, Position, SectionPartner } from './i18n'
 import { CONFIRM_WORDS, DISBAND_VERBS, FIRE_VERBS, describeMember, isActive, matchFire, matchUnit, pathOf, withoutUnit } from './office'
 import { detectPartnerCommand, findPartner, isEngageable, isGated, partnerArgv, partnerInputError, partnerRegistry } from './partners'
 import type { PartnerSpec } from './partners'
@@ -43,8 +48,13 @@ const docksPane = atom({ plugin: 'chairman', key: 'docksPane' } as const, false)
 const blink = atom({ plugin: 'chairman', key: 'blink' } as const, true)
 const installedPartners = atom({ plugin: 'chairman', key: 'installedPartners' } as const, [] as string[])
 const staff = atom({ plugin: 'chairman', key: 'staff' } as const, [] as ChairmanEmployee[], {
+  shape: 'staff-2',
+})
+const legacyStaff = atom({ plugin: 'chairman', key: 'staff' } as const, [] as ChairmanEmployee[], {
   shape: 'staff-1',
 })
+const sessionModel = atom({ plugin: 'chairman', key: 'sessionModel' } as const, '')
+const sessionEffort = atom({ plugin: 'chairman', key: 'sessionEffort' } as const, '')
 const hired = atom({ plugin: 'chairman', key: 'hired' } as const, {} as Record<string, number>, {
   shape: 'hired-1',
 })
@@ -81,7 +91,6 @@ const MODE_ONLY = 'Chairman mode is off, so this tool is unavailable. The user t
 let chosenLanguage: unknown = OPTION_DEFAULT_LOCALE
 let maxCycles = 5
 let cycleArmed = false
-let mainModel: string | undefined
 let cachedLocale: Locale | undefined
 let blinker: Timer | undefined
 let registry: PartnerSpec[] = partnerRegistry({ templates: '', enabled: '' })
@@ -140,19 +149,62 @@ async function localeOf($: LocaleDollar): Promise<Locale> {
   return cachedLocale ?? refresh($)
 }
 
+async function fallbackModel($: StateDollar): Promise<string | undefined> {
+  const model = await read($, sessionModel)
+  return model === '' ? undefined : model
+}
+
+async function refreshEffort($: StateDollar & LocaleDollar): Promise<string> {
+  let found: unknown
+  try {
+    found = await $.env.get('CLAUDE_EFFORT')
+  } catch {}
+  if (effortLevelOf(found) === undefined) {
+    try {
+      found = await $.settings.read({ key: 'effortLevel' })
+    } catch {}
+  }
+  const level = effortLevelOf(found)
+  const cached = await read($, sessionEffort)
+  if (level === undefined) return cached
+  if (level !== cached) await update($, sessionEffort, () => level)
+  return level
+}
+
+export function migrateEmployee(one: ChairmanEmployee, locale: Locale, fallback?: string): ChairmanEmployee {
+  const { isLead, isHead, ...rest } = one
+  const position: Position | undefined = one.position ?? (isHead === true ? 'divisionHead' : isLead === true ? 'teamLead' : undefined)
+  const titleKey = one.titleKey ?? titleOf(one.model, one.effort, fallback)
+  return {
+    ...rest,
+    rank: titleText(titleKey, locale),
+    ...(titleKey !== undefined ? { titleKey } : {}),
+    ...(position !== undefined ? { position } : {}),
+  }
+}
+
+async function carryOver($: StateDollar, locale: Locale): Promise<void> {
+  if ((await read($, staff)).length > 0) return
+  const old = await read($, legacyStaff)
+  if (old.length === 0) return
+  const fallback = await fallbackModel($)
+  await update($, staff, () => old.map(one => migrateEmployee(one, locale, fallback)), { lasts: 'transcript' })
+}
+
 async function officeOf($: StateDollar, locale: Locale): Promise<ChairmanOffice> {
   const list = await read($, staff)
+  const fallback = await fallbackModel($)
   return {
     isOn: await read($, isOn),
     isAuto: await read($, autoOn),
-    staff: list.map(one => ({ ...one, rank: rankOf(one.model, locale), years: yearsOf(one.effort, locale) })),
+    staff: list.map(one => ({ ...one, rank: titleText(one.titleKey ?? titleOf(one.model, one.effort, fallback), locale), years: yearsOf(one.effort, locale) })),
     hired: await read($, hired),
     fired: await read($, fired),
     interns: await read($, interns),
     reports: await read($, reports),
     engagements: await read($, engagements),
     partnerNames: partnerNames((await read($, company)).partners),
-    ...(mainModel !== undefined ? { mainModel } : {}),
+    ...(fallback !== undefined ? { mainModel: fallback } : {}),
     ...(await companyName($, locale).then(name => (name === undefined ? {} : { company: name }))),
   }
 }
@@ -222,17 +274,45 @@ async function isInternLoop($: StateDollar, agentId: string): Promise<boolean> {
   return (await read($, staff)).some(one => one.agentId === agentId && isIntern(one))
 }
 
-function leadsUnit(list: readonly ChairmanEmployee[], one: ChairmanEmployee): boolean {
-  if (one.isLead === true || one.isHead === true) return true
+function leadsUnit(list: readonly ChairmanEmployee[], one: ChairmanEmployee, inheritModel?: string): boolean {
+  if (designatedOf(one) !== undefined) return true
   const place = placeOf(one)
-  if (leaderOf(list, pathOf(one), mainModel)?.id === one.id) return true
-  return place.team !== undefined && leaderOf(list, place.division, mainModel)?.id === one.id
+  if (leaderOf(list, pathOf(one), inheritModel)?.id === one.id) return true
+  return place.team !== undefined && leaderOf(list, place.division, inheritModel)?.id === one.id
 }
 
 async function isNonLead($: StateDollar, agentId: string): Promise<boolean> {
   const list = await read($, staff)
   const caller = list.find(one => one.agentId === agentId && isActive(one) && !isIntern(one))
-  return caller !== undefined && !leadsUnit(list, caller)
+  return caller !== undefined && !leadsUnit(list, caller, await fallbackModel($))
+}
+
+async function addendumOf($: StateDollar, id: string, locale: Locale): Promise<string | undefined> {
+  const list = await read($, staff)
+  const one = list.find(member => member.id === id)
+  if (one === undefined || one.status === 'fired') return undefined
+  if (isIntern(one)) return spawnAddendum(locale)
+  const inheritModel = await fallbackModel($)
+  const office = {
+    staff: list,
+    hired: await read($, hired),
+    fired: await read($, fired),
+    interns: await read($, interns),
+    ...(inheritModel !== undefined ? { mainModel: inheritModel } : {}),
+  }
+  const position = positionsOf(office).get(one.id)
+  if (position !== undefined) return spawnAddendum(locale, { unit: position === 'teamLead' ? pathOf(one) : placeOf(one).division, position })
+  if (isFallbackDepartment(one.department) || !leadsUnit(list, one, inheritModel)) return spawnAddendum(locale)
+  return spawnAddendum(locale, { unit: pathOf(one), solo: true })
+}
+
+async function definedEffort($: AgentDollar, agentId: string): Promise<string | undefined> {
+  try {
+    const found = (await $.agent.list()).find(one => one.id === agentId)
+    return effortLevelOf(found?.effort)
+  } catch {
+    return undefined
+  }
 }
 
 async function nameCompany($: StateDollar, input: { name?: unknown; tagline?: unknown; partners?: unknown }): Promise<string> {
@@ -296,6 +376,7 @@ async function addReport($: StateDollar, id: string, status: 'done' | 'failed'):
     department: one.department,
     task: one.task,
     status,
+    ...(one.titleKey !== undefined ? { titleKey: one.titleKey } : {}),
     ...(one.name !== undefined ? { name: one.name } : {}),
     ...(one.model !== undefined ? { model: one.model } : {}),
     ...(one.effort !== undefined ? { effort: one.effort } : {}),
@@ -589,6 +670,7 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
         const name = pickName(id, used, s.names)
         used.add(name)
         const place = splitPath(path)
+        const titleKey = titleOf(model, effort)
         return {
           id,
           name,
@@ -596,8 +678,9 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
           division: place.division,
           ...(place.team !== undefined ? { team: place.team } : {}),
           task: s.demo.tasks[i] ?? '',
-          rank: rankOf(model, locale),
+          rank: titleText(titleKey, locale),
           years: yearsOf(effort, locale),
+          ...(titleKey !== undefined ? { titleKey } : {}),
           effort,
           status,
           demo: true,
@@ -619,6 +702,7 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
       effort: reporter.effort ?? 'medium',
       demo: true,
       ...(reporter.name !== undefined ? { name: reporter.name } : {}),
+      ...(reporter.titleKey !== undefined ? { titleKey: reporter.titleKey } : {}),
     })
   }
   await addEngagement($, { id: 'demo-partner-1', partner: 'codex', department: d.qa, task: s.demo.partnerTask, status: 'working', demo: true })
@@ -688,6 +772,10 @@ export const register: Register = (on, options) => {
       })
     } catch {}
     await update($, folder, () => e.cwd)
+    try {
+      await carryOver($, locale)
+      await refreshEffort($)
+    } catch {}
     offerTools($)
     void detectPartners($)
     try {
@@ -847,12 +935,15 @@ export const register: Register = (on, options) => {
       const parsed = parseDepartment(description, locale)
       const list = await read($, staff)
       const caller = e.agentId === undefined ? undefined : list.find(one => one.agentId === e.agentId && isActive(one) && !isIntern(one))
-      const asIntern = caller !== undefined || (e.agentId === undefined && parsed.role === 'intern')
+      const asIntern = caller !== undefined || (e.agentId === undefined && parsed.intern === true)
       if (e.agentId === undefined || caller !== undefined) {
         const hasPrefix = /^\s*[[［【]/.test(description)
         const department = caller !== undefined && !hasPrefix ? caller.department : parsed.department
         const place = splitPath(department)
-        const parent = caller ?? (asIntern ? leaderOf(list, department, mainModel) : undefined)
+        const inheritModel = await fallbackModel($)
+        const callEffort = effortLevelOf(e.effort)
+        const titleKey = titleOf(e.model, callEffort ?? (await refreshEffort($)), inheritModel)
+        const parent = caller ?? (asIntern ? leaderOf(list, department, inheritModel) : undefined)
         const pool = stringsOf(locale).names
         await update(
           $,
@@ -866,14 +957,14 @@ export const register: Register = (on, options) => {
               division: place.division,
               ...(place.team !== undefined ? { team: place.team } : {}),
               task: parsed.task,
-              rank: rankOf(e.model, locale),
+              rank: titleText(titleKey, locale),
               years: yearsOf(e.effort, locale),
               status: 'working',
+              ...(titleKey !== undefined ? { titleKey } : {}),
               ...(asIntern ? { tier: 'intern' as const } : {}),
               ...(asIntern && parent !== undefined ? { parentId: parent.id } : {}),
               ...(asIntern && e.agentId !== undefined ? { parentAgentId: e.agentId } : {}),
-              ...(!asIntern && parsed.role === 'lead' ? { isLead: true } : {}),
-              ...(!asIntern && parsed.role === 'head' ? { isHead: true } : {}),
+              ...(!asIntern && parsed.position !== undefined ? { position: parsed.position } : {}),
               ...(e.model !== undefined ? { model: e.model } : {}),
               ...(e.effort !== undefined ? { effort: e.effort } : {}),
               ...(e.subagent_type !== undefined ? { subagentType: e.subagent_type } : {}),
@@ -1032,13 +1123,27 @@ export const register: Register = (on, options) => {
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const spawned = await next(e)
+    let prompt = e.prompt
     try {
-      if (e.parentAgentId === undefined && e.parentModel !== '') mainModel = e.parentModel
-      if (spawned.agentId !== undefined && e.tool_use_id !== '') {
+      if (e.parentAgentId === undefined && e.parentModel !== '' && (await read($, sessionModel)) !== e.parentModel) {
+        await update($, sessionModel, () => e.parentModel)
+      }
+      if (e.resume === undefined && e.tool_use_id !== '' && (await read($, isOn))) {
+        const addendum = await addendumOf($, e.tool_use_id, await localeOf($))
+        if (addendum !== undefined) prompt = `${e.prompt}\n\n${addendum}`
+      }
+    } catch {}
+    const spawned = await next(prompt === e.prompt ? e : { ...e, prompt })
+    try {
+      const member = (await read($, staff)).find(one => one.id === e.tool_use_id)
+      if (spawned.agentId !== undefined && e.tool_use_id !== '' && member !== undefined) {
         const agentId = spawned.agentId
         const model = spawned.model
-        const isScout = e.parentAgentId === undefined && outranks(model || e.model, e.parentModel)
+        const boss = e.parentAgentId === undefined ? await refreshEffort($) : await read($, sessionEffort)
+        const defined = effortLevelOf(member.effort) === undefined ? await definedEffort($, agentId) : undefined
+        const effort = pickEffort(member.effort, defined, boss)
+        const titleKey = titleOf(member.model ?? (model || undefined), effort, e.parentModel || undefined)
+        const isScout = e.parentAgentId === undefined && outranks({ model: model || e.model, effort }, { model: e.parentModel, effort: boss })
         const locale = await localeOf($)
         await update(
           $,
@@ -1050,7 +1155,8 @@ export const register: Register = (on, options) => {
                 : {
                     ...one,
                     agentId,
-                    ...(one.model === undefined && model ? { model, rank: rankOf(model, locale) } : {}),
+                    ...(one.model === undefined && model ? { model } : {}),
+                    ...(titleKey !== undefined ? { titleKey, rank: titleText(titleKey, locale) } : {}),
                     ...(isScout ? { isScout: true } : {}),
                   },
             ),

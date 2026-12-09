@@ -1,6 +1,8 @@
 import type { ChairmanEmployee, ChairmanEngagement, ChairmanOffice, ChairmanReport } from '../types'
-import { stringsOf } from './i18n'
-import type { DepartmentKey, EffortLevel, Locale, ModelTier, Strings } from './i18n'
+import { LOCALES, STRINGS, stringsOf } from './i18n'
+import type { DepartmentKey, EffortLevel, Locale, ModelTier, Position, Strings, TitleKey } from './i18n'
+
+export type { Position, TitleKey } from './i18n'
 
 export type ChartTone =
   | 'header'
@@ -117,44 +119,102 @@ export function tierOf(model: string | undefined): ModelTier | undefined {
   return MODEL_TIERS.find(tier => name.includes(tier))
 }
 
-export function outranks(model: string | undefined, chairmanModel: string | undefined): boolean {
-  const mine = tierOf(model)
-  const boss = tierOf(chairmanModel)
-  if (mine === undefined || boss === undefined) return false
-  return MODEL_TIERS.indexOf(mine) > MODEL_TIERS.indexOf(boss)
+export const TITLE_KEYS: readonly TitleKey[] = ['associate', 'senior-associate', 'manager', 'senior-manager', 'director', 'vp', 'svp', 'evp']
+
+export const TITLE_ORDER: Readonly<Record<TitleKey, number>> = {
+  associate: 0,
+  'senior-associate': 1,
+  manager: 2,
+  'senior-manager': 3,
+  director: 4,
+  vp: 5,
+  svp: 6,
+  evp: 7,
 }
 
-export function rankOf(model: string | undefined, locale: Locale): string {
-  const s = stringsOf(locale)
-  const tier = tierOf(model)
-  return tier === undefined ? s.unsetRank : s.ranks[tier]
+export function effortLevelOf(effort: unknown): EffortLevel | undefined {
+  if (typeof effort !== 'string') return undefined
+  const key = effort.trim().toLowerCase()
+  return EFFORT_LEVELS.find(one => one === key)
 }
 
-export function yearsOf(effort: string | undefined, locale: Locale): string {
+export function pickEffort(...candidates: readonly unknown[]): EffortLevel | undefined {
+  for (const one of candidates) {
+    const level = effortLevelOf(one)
+    if (level !== undefined) return level
+  }
+  return undefined
+}
+
+export function titleOf(model: string | undefined, effort: unknown, fallbackModel?: string): TitleKey | undefined {
+  const band = tierOf(model) ?? tierOf(fallbackModel)
+  if (band === undefined) return undefined
+  const effortIndex = EFFORT_LEVELS.indexOf(effortLevelOf(effort) ?? 'low')
+  return TITLE_KEYS[MODEL_TIERS.indexOf(band) * 2 + (effortIndex >= 2 ? 1 : 0)]
+}
+
+export function titleText(key: TitleKey | undefined, locale: Locale): string {
   const s = stringsOf(locale)
-  const level = EFFORT_LEVELS.find(one => one === (effort ?? '').toLowerCase())
+  return key === undefined ? s.unsetRank : s.titles[key]
+}
+
+export function rankOf(model: string | undefined, effort: unknown, locale: Locale, fallbackModel?: string): string {
+  return titleText(titleOf(model, effort, fallbackModel), locale)
+}
+
+export type Rankable = { model?: string | undefined; effort?: unknown }
+
+export function outranks(mine: Rankable, boss: Rankable): boolean {
+  const a = tierOf(mine.model)
+  const b = tierOf(boss.model)
+  if (a === undefined || b === undefined) return false
+  const band = MODEL_TIERS.indexOf(a) - MODEL_TIERS.indexOf(b)
+  if (band !== 0) return band > 0
+  const bossEffort = effortLevelOf(boss.effort)
+  const myEffort = effortLevelOf(mine.effort)
+  if (bossEffort === undefined || myEffort === undefined) return false
+  return EFFORT_LEVELS.indexOf(myEffort) > EFFORT_LEVELS.indexOf(bossEffort)
+}
+
+export function yearsOf(effort: unknown, locale: Locale): string {
+  const s = stringsOf(locale)
+  const level = effortLevelOf(effort)
   return level === undefined ? s.unsetYears : s.years[level]
 }
 
-export type Role = 'lead' | 'head' | 'intern'
-
-const ROLE_WORDS: Readonly<Record<Role, readonly string[]>> = {
-  lead: ['lead', 'team lead', '팀장', 'リーダー', 'チームリーダー', '组长'],
-  head: ['head', '부서장', '본부장', '部門長', '部長', '部门负责人', '部长'],
-  intern: ['intern', '인턴', '알바', 'インターン', 'バイト', '实习生'],
+const POSITION_ALIASES: Readonly<Record<Position, readonly string[]>> = {
+  affiliateCeo: ['president'],
+  divisionHead: ['head', 'division head', '부서장', '部門長', '部门负责人', '部長', '部长'],
+  officeHead: ['office'],
+  teamLead: ['lead', 'チームリーダー'],
+  coordinator: ['coordinator'],
 }
 
-function roleOf(word: string): Role | undefined {
-  const key = word.trim().toLowerCase()
-  return (Object.keys(ROLE_WORDS) as Role[]).find(role => ROLE_WORDS[role].includes(key))
+const POSITION_KEYS: readonly Position[] = ['affiliateCeo', 'divisionHead', 'officeHead', 'teamLead', 'coordinator']
+
+const INTERN_WORDS: readonly string[] = ['intern', '인턴', '알바', 'インターン', 'バイト', '实习生']
+
+function wordsOf(position: Position): string[] {
+  return [...LOCALES.map(locale => STRINGS[locale].positions[position]), ...POSITION_ALIASES[position]].map(word => word.toLowerCase())
 }
 
-export type ParsedDepartment = { department: string; division: string; team?: string; task: string; role?: Role }
+export function positionOfWord(word: string): Position | undefined {
+  const key = word.trim().toLowerCase().replace(/\s+/g, ' ')
+  return POSITION_KEYS.find(position => wordsOf(position).includes(key))
+}
 
-function takeRole(text: string): { role?: Role; task: string } {
-  const match = /^\s*[(（]([^)）\n]{1,16})[)）]\s*([\s\S]*)$/.exec(text)
-  const role = match?.[1] !== undefined ? roleOf(match[1]) : undefined
-  return role === undefined ? { task: text.trim() } : { role, task: (match?.[2] ?? '').trim() }
+export type ParsedDepartment = { department: string; division: string; team?: string; task: string; position?: Position; intern?: true }
+
+type Marker = { position?: Position; intern?: true }
+
+function takeMarker(text: string): Marker & { task: string } {
+  const match = /^\s*[(（]([^)）\n]{1,24})[)）]\s*([\s\S]*)$/.exec(text)
+  const word = match?.[1]
+  if (word === undefined) return { task: text.trim() }
+  const rest = (match?.[2] ?? '').trim()
+  if (INTERN_WORDS.includes(word.trim().toLowerCase())) return { intern: true, task: rest }
+  const position = positionOfWord(word)
+  return position === undefined ? { task: text.trim() } : { position, task: rest }
 }
 
 export function parseDepartment(description: string, locale: Locale): ParsedDepartment {
@@ -163,12 +223,12 @@ export function parseDepartment(description: string, locale: Locale): ParsedDepa
   const place = splitPath(raw)
   if (match && raw !== '' && place.division !== '' && !/^\/+$/.test(raw)) {
     const department = place.team === undefined ? place.division : `${place.division}/${place.team}`
-    const { role, task } = takeRole(match[2] ?? '')
-    return { department, ...place, task: task || department, ...(role !== undefined ? { role } : {}) }
+    const { task, ...marker } = takeMarker(match[2] ?? '')
+    return { department, ...place, task: task || department, ...marker }
   }
   const fallback = stringsOf(locale).fallbackDepartment
-  const { role, task } = takeRole(description)
-  return { department: fallback, division: fallback, task, ...(role !== undefined ? { role } : {}) }
+  const { task, ...marker } = takeMarker(description)
+  return { department: fallback, division: fallback, task, ...marker }
 }
 
 function isZeroWidth(cp: number): boolean {
@@ -411,8 +471,8 @@ type Context = {
   reportingDivisions: ReadonlySet<string>
   engagements: readonly ChairmanEngagement[]
   partnerNames: Readonly<Record<string, string>>
-  leads: Set<string>
-  heads: Set<string>
+  positions: Map<string, Position>
+  mainModel?: string
   company?: string
 }
 
@@ -433,8 +493,8 @@ function contextOf(office: ChairmanOffice, locale: Locale): Context {
     reportingDivisions: new Set(reports.filter(one => one.partner === undefined).map(one => splitPath(one.department).division)),
     engagements: office.engagements ?? [],
     partnerNames: office.partnerNames ?? {},
-    leads: new Set(),
-    heads: new Set(),
+    positions: new Map(),
+    ...(office.mainModel !== undefined && office.mainModel !== '' ? { mainModel: office.mainModel } : {}),
     ...(office.company !== undefined ? { company: office.company } : {}),
   }
 }
@@ -450,11 +510,19 @@ export function isIntern(one: ChairmanEmployee): boolean {
   return one.tier === 'intern'
 }
 
-export const RANK_ORDER: Readonly<Record<ModelTier | 'inherit', number>> = { haiku: 0, sonnet: 1, inherit: 2, opus: 3, fable: 4 }
+export function titleKeyOf(one: Pick<ChairmanEmployee, 'titleKey' | 'model' | 'effort'>, fallbackModel?: string): TitleKey | undefined {
+  return one.titleKey ?? titleOf(one.model, one.effort, fallbackModel)
+}
 
 export function rankOrder(one: ChairmanEmployee, inheritModel?: string): number {
-  const tier = tierOf(one.model) ?? tierOf(inheritModel)
-  return RANK_ORDER[tier ?? 'inherit']
+  const key = titleKeyOf(one, inheritModel)
+  return key === undefined ? -1 : TITLE_ORDER[key]
+}
+
+export function designatedOf(one: ChairmanEmployee): Position | undefined {
+  if (one.position !== undefined) return one.position
+  if (one.isHead === true) return 'divisionHead'
+  return one.isLead === true ? 'teamLead' : undefined
 }
 
 export function topOf(
@@ -475,9 +543,52 @@ export function leaderOf(staff: readonly ChairmanEmployee[], path: string, inher
   const inDivision = staff.filter(one => placeOf(one).division === place.division)
   if (place.team !== undefined) {
     const team = inDivision.filter(one => placeOf(one).team === place.team)
-    return topOf(team, one => one.isLead === true, inheritModel) ?? topOf(inDivision, one => one.isHead === true, inheritModel)
+    const wide = (one: ChairmanEmployee): boolean => designatedOf(one) !== undefined && designatedOf(one) !== 'teamLead'
+    return topOf(team, one => designatedOf(one) === 'teamLead', inheritModel) ?? topOf(inDivision, wide, inheritModel)
   }
-  return topOf(inDivision, one => one.isHead === true || one.isLead === true, inheritModel)
+  return topOf(inDivision, one => designatedOf(one) !== undefined, inheritModel)
+}
+
+function scopeOf(position: Position, one: ChairmanEmployee): string {
+  const place = placeOf(one)
+  if (position === 'teamLead') return `teamLead:${place.team === undefined ? place.division : `${place.division}/${place.team}`}`
+  if (position === 'divisionHead' || position === 'officeHead') return `${position}:${place.division}`
+  return position
+}
+
+function assignPositions(staff: readonly ChairmanEmployee[], departments: readonly Department[], inheritModel?: string): Map<string, Position> {
+  const out = new Map<string, Position>()
+  const named = new Map<string, ChairmanEmployee>()
+  for (const one of staff) {
+    const position = designatedOf(one)
+    if (position !== undefined && !isIntern(one) && one.status !== 'fired') named.set(scopeOf(position, one), one)
+  }
+  for (const one of named.values()) {
+    const position = designatedOf(one)
+    if (position !== undefined) out.set(one.id, position)
+  }
+  const auto = (position: Position, scope: string, members: readonly ChairmanEmployee[], interns: readonly ChairmanEmployee[]): void => {
+    if (named.has(`${position}:${scope}`)) return
+    const pick = topOf(members, () => false, inheritModel)
+    if (pick === undefined || out.has(pick.id) || rankOrder(pick, inheritModel) < 0) return
+    if (members.length > 1 || interns.some(intern => intern.parentId === pick.id)) out.set(pick.id, position)
+  }
+  for (const dept of departments) {
+    if (dept.teams.length === 0) {
+      if (!named.has(`divisionHead:${dept.name}`) && !named.has(`officeHead:${dept.name}`)) auto('teamLead', dept.name, dept.direct, dept.directInterns)
+      continue
+    }
+    if (dept.teams.length + (dept.direct.length > 0 ? 1 : 0) > 1) {
+      auto('divisionHead', dept.name, dept.staff, [...dept.directInterns, ...dept.teams.flatMap(team => team.interns)])
+    }
+    for (const team of dept.teams) auto('teamLead', team.path, team.staff, team.interns)
+  }
+  return out
+}
+
+export function positionsOf(office: Pick<ChairmanOffice, 'staff' | 'hired' | 'fired' | 'interns' | 'mainModel'>): Map<string, Position> {
+  const full: ChairmanOffice = { isOn: true, ...office }
+  return assignPositions(office.staff, departmentsOf(full, contextOf(full, 'en')), office.mainModel || undefined)
 }
 
 function departmentsOf(office: ChairmanOffice, ctx: Context): Department[] {
@@ -565,24 +676,6 @@ function departmentsOf(office: ChairmanOffice, ctx: Context): Department[] {
     dept.fired += dept.teams.reduce((sum, team) => sum + team.fired, 0)
     dept.internsUsed += dept.teams.reduce((sum, team) => sum + team.internsUsed, 0)
   }
-  const living = (list: readonly ChairmanEmployee[]): ChairmanEmployee[] => list.filter(one => !isIntern(one))
-  const shows = (one: ChairmanEmployee | undefined, members: number, interns: readonly ChairmanEmployee[], named: boolean): boolean =>
-    one !== undefined && (members > 1 || named || interns.some(intern => intern.parentId === one.id))
-  for (const dept of order) {
-    if (dept.teams.length === 0) {
-      const lead = topOf(dept.direct, one => one.isHead === true || one.isLead === true, office.mainModel)
-      if (lead !== undefined && shows(lead, living(dept.direct).length, dept.directInterns, lead.isHead === true || lead.isLead === true)) ctx.leads.add(lead.id)
-      continue
-    }
-    const head = topOf(dept.staff, one => one.isHead === true, office.mainModel)
-    const allInterns = [...dept.directInterns, ...dept.teams.flatMap(team => team.interns)]
-    const wide = dept.teams.length + (living(dept.direct).length > 0 ? 1 : 0) > 1
-    if (head !== undefined && (head.isHead === true || (wide && head.isLead !== true && shows(head, living(dept.staff).length, allInterns, false)))) ctx.heads.add(head.id)
-    for (const team of dept.teams) {
-      const lead = topOf(team.staff, one => one.isLead === true, office.mainModel)
-      if (lead !== undefined && !ctx.heads.has(lead.id) && shows(lead, living(team.staff).length, team.interns, lead.isLead === true)) ctx.leads.add(lead.id)
-    }
-  }
   return order
 }
 
@@ -653,7 +746,7 @@ export function partnerName(id: string, names: Readonly<Record<string, string>>)
   return names[id] ?? id
 }
 
-function reportLine(report: ChairmanReport, locale: Locale, names: Readonly<Record<string, string>> = {}): Line {
+function reportLine(report: ChairmanReport, locale: Locale, names: Readonly<Record<string, string>> = {}, fallbackModel?: string): Line {
   const s = stringsOf(locale)
   if (report.partner !== undefined) {
     const [lead = '', tail = ''] = s.deliveredLine(SLOT, report.task).split(SLOT)
@@ -663,18 +756,19 @@ function reportLine(report: ChairmanReport, locale: Locale, names: Readonly<Reco
   }
   const [before = '', after = ''] = s.reportLine(report.department, SLOT, report.task).split(SLOT)
   const line = new Line().add(before, REPORT_STYLE)
-  addPerson(line, report.name, rankOf(report.model, locale), yearsOf(report.effort, locale), report.model)
+  const key = report.titleKey ?? titleOf(report.model, report.effort, fallbackModel)
+  addPerson(line, report.name, titleText(key, locale), yearsOf(report.effort, locale), key)
   line.add(after, REPORT_STYLE)
   if (report.status === 'failed') line.add(` ${MARKS.failed} ${s.reportFailed}`, MARK_STYLES.failed)
   return line
 }
 
-export function reportText(report: ChairmanReport, locale: Locale, names: Readonly<Record<string, string>> = {}): string {
-  return joined(reportLine(report, locale, names).segments)
+export function reportText(report: ChairmanReport, locale: Locale, names: Readonly<Record<string, string>> = {}, fallbackModel?: string): string {
+  return joined(reportLine(report, locale, names, fallbackModel).segments)
 }
 
 function reportRows(ctx: Context, width: number): ChartRow[] {
-  return latestReports(ctx.reports, MAX_REPORT_LINES).map(report => reportLine(report, ctx.locale, ctx.partnerNames).row('report', width))
+  return latestReports(ctx.reports, MAX_REPORT_LINES).map(report => reportLine(report, ctx.locale, ctx.partnerNames, ctx.mainModel).row('report', width))
 }
 
 function junction(up: boolean, down: boolean, left: boolean, right: boolean): string {
@@ -742,31 +836,33 @@ function ceoBox(label: string, indent: string, bottomMark: number | undefined, l
   ]
 }
 
-type Tier = ModelTier | 'unset'
+export type TitleStyle = { name: ChartStyle; rank: ChartStyle; open: string; close: string }
 
-type TierStyle = { name: ChartStyle; rank: ChartStyle; open: string; close: string }
-
-export const TIER_STYLES: Readonly<Record<Tier, TierStyle>> = {
-  haiku: { name: { color: 'text' }, rank: {}, open: '[', close: ']' },
-  sonnet: { name: { bold: true }, rank: { bold: true }, open: '[', close: ']' },
+export const TITLE_STYLES: Readonly<Record<TitleKey | 'unset', TitleStyle>> = {
+  associate: { name: { color: 'text' }, rank: {}, open: '[', close: ']' },
+  'senior-associate': { name: { color: 'text' }, rank: { bold: true }, open: '[', close: ']' },
+  manager: { name: { bold: true }, rank: { bold: true }, open: '[', close: ']' },
+  'senior-manager': { name: { bold: true }, rank: { bold: true, color: 'suggestion' }, open: '[', close: ']' },
+  director: { name: { bold: true }, rank: { bold: true, color: 'claude' }, open: '【', close: '】' },
+  vp: { name: { bold: true, color: 'claude' }, rank: { bold: true, color: 'claude' }, open: '【', close: '】' },
+  svp: { name: { color: 'permission' }, rank: { color: 'permission' }, open: '☆', close: '☆' },
+  evp: { name: { bold: true, color: 'permission' }, rank: { bold: true, color: 'permission' }, open: '★', close: '★' },
   unset: { name: { bold: true, color: 'suggestion' }, rank: { bold: true, color: 'suggestion' }, open: '[', close: ']' },
-  opus: { name: { bold: true, color: 'claude' }, rank: { bold: true, color: 'claude' }, open: '【', close: '】' },
-  fable: { name: { bold: true, color: 'permission' }, rank: { bold: true, color: 'permission' }, open: '★', close: '★' },
 }
 
-export function tierStyleOf(model: string | undefined): TierStyle {
-  return TIER_STYLES[tierOf(model) ?? 'unset']
+export function titleStyleOf(key: TitleKey | undefined): TitleStyle {
+  return TITLE_STYLES[key ?? 'unset']
 }
 
-export function rankBadge(rank: string, model: string | undefined): string {
-  const tier = tierStyleOf(model)
-  return `${tier.open}${rank}${tier.close}`
+export function rankBadge(rank: string, key: TitleKey | undefined): string {
+  const style = titleStyleOf(key)
+  return `${style.open}${rank}${style.close}`
 }
 
-function addPerson(line: Line, name: string | undefined, rank: string, years: string, model: string | undefined): Line {
-  const tier = tierStyleOf(model)
-  if (name) line.add(name, tier.name).add(' ')
-  return line.add(rankBadge(rank, model), tier.rank).add(` ${years}`)
+function addPerson(line: Line, name: string | undefined, rank: string, years: string, key: TitleKey | undefined): Line {
+  const style = titleStyleOf(key)
+  if (name) line.add(name, style.name).add(' ')
+  return line.add(rankBadge(rank, key), style.rank).add(` ${years}`)
 }
 
 function taskStyle(one: ChairmanEmployee, ctx: Context): ChartStyle {
@@ -776,7 +872,6 @@ function taskStyle(one: ChairmanEmployee, ctx: Context): ChartStyle {
 }
 
 const INTERN_STYLE: ChartStyle = { dim: true }
-const HEAD_STYLE: ChartStyle = { bold: true, color: 'warning' }
 
 function addEmployee(line: Line, one: ChairmanEmployee, compact: boolean, ctx: Context): Line {
   if (isIntern(one)) {
@@ -789,9 +884,10 @@ function addEmployee(line: Line, one: ChairmanEmployee, compact: boolean, ctx: C
   }
   if (ctx.reportingIds.has(one.id)) line.add(`${REPORT_MARK} `, REPORT_STYLE)
   if (one.isScout === true) line.add(ctx.s.scoutBadge)
-  addPerson(line, one.name, one.rank, one.years, one.model)
-  if (ctx.heads.has(one.id)) line.add(' ').add(ctx.s.headBadge, HEAD_STYLE)
-  else if (ctx.leads.has(one.id)) line.add(' ').add(ctx.s.leadBadge, { ...tierStyleOf(one.model).rank, bold: true })
+  const key = titleKeyOf(one, ctx.mainModel)
+  addPerson(line, one.name, one.rank, one.years, key)
+  const position = ctx.positions.get(one.id)
+  if (position !== undefined) line.add(' · ').add(ctx.s.positions[position], { ...titleStyleOf(key).rank, bold: true })
   if ((one.reengaged ?? 0) > 0) line.add(' ').add(`↻${one.reengaged ?? 0}`, { color: 'suggestion' })
   return line
     .add(compact ? ' ' : '  ')
@@ -1053,6 +1149,7 @@ function ourChartParts(
   const room = Math.max(8, Math.floor(width))
   const ctx = contextOf(office, locale)
   const departments = departmentsOf(office, ctx)
+  ctx.positions = assignPositions(office.staff, departments, ctx.mainModel)
   const head: ChartRow[] = [
     plainRow(headerRow(office, departments.length, ctx.s), 'header', HEADER_STYLE, room),
     ...reportRows(ctx, room),

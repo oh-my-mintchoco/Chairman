@@ -12,13 +12,17 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export type DepartmentKey = 'engineering' | 'research' | 'qa' | 'docs' | 'design' | 'infra'
 
+export type TitleKey = 'associate' | 'senior-associate' | 'manager' | 'senior-manager' | 'director' | 'vp' | 'svp' | 'evp'
+
+export type Position = 'affiliateCeo' | 'divisionHead' | 'officeHead' | 'teamLead' | 'coordinator'
+
 export type Strings = {
   languageName: string
   modeName: string
   ceo: string
   rankWord: string
   yearsWord: string
-  directReport: string
+  positionWord: string
   sampleTask: string
   commandDescription: string
   usage: string
@@ -47,7 +51,7 @@ export type Strings = {
   reportFailed: string
   bandReport: (who: string) => string
   empty: string
-  ranks: Readonly<Record<ModelTier, string>>
+  titles: Readonly<Record<TitleKey, string>>
   unsetRank: string
   years: Readonly<Record<EffortLevel, string>>
   unsetYears: string
@@ -93,15 +97,30 @@ export type Strings = {
   companySet: (name: string) => string
   companyAuto: (name: string) => string
   internsUsed: (n: number) => string
-  leadBadge: string
-  headBadge: string
-  leadParagraph: (unit: string, note: string, head: boolean) => string
+  positions: Readonly<Record<Position, string>>
+  leadParagraph: (unit: string, note: string, position: Position) => string
+  soloNote: (unit: string) => string
 }
 
-export function englishLeadParagraph(unit: string, note: string, head: boolean): string {
+const EN_POSITIONS: Readonly<Record<Position, string>> = {
+  affiliateCeo: 'President',
+  divisionHead: 'Division Head',
+  officeHead: 'Office Head',
+  teamLead: 'Team Lead',
+  coordinator: 'Group Coordinator',
+}
+
+const KO_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '대표', divisionHead: '본부장', officeHead: '실장', teamLead: '팀장', coordinator: '총괄' }
+
+const JA_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '代表', divisionHead: '本部長', officeHead: '室長', teamLead: 'リーダー', coordinator: '統括' }
+
+const ZH_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '总经理', divisionHead: '本部长', officeHead: '室主任', teamLead: '组长', coordinator: '总协调' }
+
+export function englishLeadParagraph(unit: string, note: string, position: Position): string {
+  const wide = position !== 'teamLead'
   return [
-    `You are the ${head ? 'department head' : 'team lead'} of ${unit}. You may hire interns for quick, disposable subtasks with the Agent tool, description "[${unit}] (intern) <task>", and decide when they leave. Review their output before use; you remain responsible.${head ? ' As head you may do this division-wide ("[Division/Team] (intern) <task>") and dismiss interns your team leads hired.' : ''}`,
-    'Hire interns only under the Intern hiring criteria pasted below. Interns report in the same short format as you.',
+    `You are the ${EN_POSITIONS[position]} of ${unit}. You may hire interns for quick, disposable subtasks with the Agent tool, description "[${unit}] (intern) <task>", and decide when they leave. Review their output before use; you remain responsible.${wide ? ' You may do this across your whole unit ("[Division/Team] (intern) <task>") and dismiss interns your team leads hired.' : ''}`,
+    'Hire interns only under the Intern hiring criteria below. Interns report in the same short format as you.',
     `Handoff note: read ${note} before starting and update it before reporting. If the project's root .gitignore has no \`.chairman/\` line yet, add it first. Never commit the notes.`,
   ].join('\n')
 }
@@ -110,14 +129,14 @@ const EN: Strings = {
   languageName: 'English',
   modeName: 'Chairman mode',
   ceo: 'CEO',
-  rankWord: 'rank',
+  rankWord: 'title',
   yearsWord: 'years',
-  directReport: 'reports to the CEO',
+  positionWord: 'position',
   sampleTask: 'Implement the login API',
   commandDescription: 'Chairman mode: this session only gives orders and delegates all work to employees (subagents)',
   usage: 'Usage: /chairman [on|off|status|auto|partners|demo] · /chairman fire <name|department[/team]|partner|done|all> · /chairman disband <department[/team]|partner> [--yes] · /chairman name <company|--auto>',
   turnedOn:
-    'Chairman mode is on. This session now only gives orders and delegates all work to department employees (subagents). Rank = model, years = effort. To turn it off: /chairman off',
+    'Chairman mode is on. This session now only gives orders and delegates all work to department employees (subagents). Title = model and effort, years = effort. To turn it off: /chairman off',
   alreadyOn: 'Chairman mode is already on. Here is the current org chart.',
   turnedOff: 'Chairman mode is off. This session now does the work itself.',
   alreadyOff: 'Chairman mode is already off.',
@@ -146,8 +165,17 @@ const EN: Strings = {
   reportFailed: 'failed',
   bandReport: who => `📨 ${who} reporting`,
   empty: 'No employees yet. Give an order to get started.',
-  ranks: { haiku: 'Staff', sonnet: 'Manager', opus: 'Director', fable: 'Executive' },
-  unsetRank: 'Chief of Staff',
+  titles: {
+    associate: 'Associate',
+    'senior-associate': 'Senior Associate',
+    manager: 'Manager',
+    'senior-manager': 'Senior Manager',
+    director: 'Director',
+    vp: 'VP',
+    svp: 'SVP',
+    evp: 'EVP',
+  },
+  unsetRank: 'Unassigned',
   years: { low: '1y', medium: '3y', high: '5y', xhigh: '7y', max: '10y' },
   unsetYears: 'new hire',
   departments: {
@@ -213,14 +241,18 @@ const EN: Strings = {
   },
   internTag: 'Intern',
   internsUsed: n => `${n} ${n === 1 ? 'intern' : 'interns'} used`,
-  leadBadge: 'Lead',
-  headBadge: 'Head',
-  leadParagraph: (unit, note, head) => englishLeadParagraph(unit, note, head),
+  positions: EN_POSITIONS,
+  leadParagraph: (unit, note, position) => englishLeadParagraph(unit, note, position),
+  soloNote: unit =>
+    [
+      `You are the only regular in ${unit}, so you may hire interns with the Agent tool, description "[${unit}] (intern) <task>".`,
+      'Only for small, disposable, self-contained subtasks that touch no shared files. Review their output before you use it; you remain responsible.',
+    ].join('\n'),
   companyDefault: folder => `${folder} Co.`,
   companySet: name => `🏢 The company is now "${name}". It stays until you run /chairman name --auto.`,
   companyAuto: name => `🏢 The Chairman names the company again (now "${name}").`,
   internNoHire: 'Interns may not hire. Finish your subtask and report to your lead; ask the lead if you need more help.',
-  nonLeadNoHire: 'Only team leads and department heads hire interns. Do your task yourself, or ask your lead to hire help for you.',
+  nonLeadNoHire: 'Only team leads, division heads and other position holders hire interns. Do your task yourself, or ask your lead to hire help for you.',
   partnerGated: reason => `unsafe by default (${reason}): add it to the partnerUnattended option to use it`,
   fireConfirm: (target, n, working, command) =>
     `Firing ${target} fires ${n} ${n === 1 ? 'employee' : 'employees'} (${working} working). To go ahead: ${command}`,
@@ -238,12 +270,12 @@ const KO: Strings = {
   ceo: '사장',
   rankWord: '직급',
   yearsWord: '연차',
-  directReport: '사장 직속',
+  positionWord: '직책',
   sampleTask: '로그인 API 구현',
   commandDescription: '사장 모드: 이 세션은 지시만 하고 모든 일을 직원(subagent)에게 맡깁니다',
   usage: '사용법: /chairman [on|off|status|auto|partners|demo] · /chairman 해고 <이름|부서[/팀]|협력사|done|all> · /chairman 폭파 <부서[/팀]|협력사> [확인] · /chairman name <회사 이름|--auto>',
   turnedOn:
-    '사장 모드를 켰습니다. 이제 이 세션은 지시만 하고, 모든 일은 부서별 직원(subagent)에게 맡깁니다. 직급 = 모델, 연차 = effort. 끄려면 /chairman off',
+    '사장 모드를 켰습니다. 이제 이 세션은 지시만 하고, 모든 일은 부서별 직원(subagent)에게 맡깁니다. 직급 = 모델과 effort, 연차 = effort. 끄려면 /chairman off',
   alreadyOn: '사장 모드가 이미 켜져 있습니다. 현재 조직도입니다.',
   turnedOff: '사장 모드를 껐습니다. 이제 이 세션이 직접 일합니다.',
   alreadyOff: '사장 모드는 이미 꺼져 있습니다.',
@@ -270,8 +302,17 @@ const KO: Strings = {
   reportFailed: '실패',
   bandReport: who => `📨 ${who} 보고`,
   empty: '아직 직원이 없습니다. 지시를 내려보세요.',
-  ranks: { haiku: '사원', sonnet: '과장', opus: '부장', fable: '이사' },
-  unsetRank: '실장',
+  titles: {
+    associate: '사원',
+    'senior-associate': '대리',
+    manager: '과장',
+    'senior-manager': '차장',
+    director: '부장',
+    vp: '상무',
+    svp: '전무',
+    evp: '부사장',
+  },
+  unsetRank: '미정',
   years: { low: '1년차', medium: '3년차', high: '5년차', xhigh: '7년차', max: '10년차' },
   unsetYears: '신입',
   departments: {
@@ -334,19 +375,23 @@ const KO: Strings = {
   },
   internTag: '인턴',
   internsUsed: n => `인턴 ${n}명 거쳐감`,
-  leadBadge: '팀장',
-  headBadge: '부서장',
-  leadParagraph: (unit, note, head) =>
+  positions: KO_POSITIONS,
+  leadParagraph: (unit, note, position) =>
     [
-      `당신은 ${unit}의 ${head ? '부서장' : '팀장'}입니다. 빠르게 끝나는 일회성 하위 작업은 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있고, 언제 내보낼지는 당신이 정합니다. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.${head ? ' 부서장은 본부 전체에서 이렇게 할 수 있습니다. "[본부/팀] (인턴) 할 일"로 원하는 팀 아래에 두고, 팀장들이 고용한 인턴도 내보낼 수 있습니다.' : ''}`,
-      '인턴은 아래에 붙인 Intern hiring criteria를 지킬 때만 고용하세요. 인턴도 당신과 같은 짧은 형식으로 보고합니다.',
+      `당신은 ${unit}의 ${KO_POSITIONS[position]}입니다. 빠르게 끝나는 일회성 하위 작업은 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있고, 언제 내보낼지는 당신이 정합니다. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.${position !== 'teamLead' ? ' 맡은 조직 전체에서 이렇게 할 수 있습니다. "[본부/팀] (인턴) 할 일"로 원하는 팀 아래에 두고, 팀장들이 고용한 인턴도 내보낼 수 있습니다.' : ''}`,
+      '인턴은 아래의 Intern hiring criteria를 지킬 때만 고용하세요. 인턴도 당신과 같은 짧은 형식으로 보고합니다.',
       `인수인계 노트: 시작 전에 ${note}를 읽고 보고 전에 갱신하세요. 프로젝트 루트의 .gitignore에 \`.chairman/\` 줄이 없으면 먼저 추가하세요. 노트는 커밋하지 않습니다.`,
+    ].join('\n'),
+  soloNote: unit =>
+    [
+      `당신은 ${unit}의 유일한 정규 직원이라 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있습니다.`,
+      '작고 일회성이며 그 자체로 끝나고 공유 파일을 건드리지 않는 하위 작업에만 쓰세요. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.',
     ].join('\n'),
   companyDefault: folder => `${folder} 주식회사`,
   companySet: name => `🏢 회사 이름을 "${name}"(으)로 정했습니다. /chairman name --auto 전까지 유지됩니다.`,
   companyAuto: name => `🏢 회사 이름을 다시 사장이 정합니다(지금은 "${name}").`,
   internNoHire: '인턴은 채용할 수 없습니다. 맡은 일을 끝내고 팀장에게 보고하세요. 도움이 더 필요하면 팀장에게 요청하세요.',
-  nonLeadNoHire: '인턴은 팀장과 부서장만 고용합니다. 맡은 일은 직접 하거나, 도움이 필요하면 팀장에게 고용을 요청하세요.',
+  nonLeadNoHire: '인턴은 팀장, 본부장 같은 직책자만 고용합니다. 맡은 일은 직접 하거나, 도움이 필요하면 팀장에게 고용을 요청하세요.',
   partnerGated: reason => `기본 설정이 안전하지 않음(${reason}): 쓰려면 partnerUnattended 옵션에 넣으세요`,
   fireConfirm: (target, n, working, command) => `${target}을(를) 해고하면 직원 ${n}명(근무중 ${working}명)이 해고됩니다. 계속하려면: ${command}`,
   partnerDisbandConfirm: (partner, n, command) => `${partner} 협력 관계를 폭파하면 진행 중인 계약 ${n}건이 해지됩니다. 계속하려면: ${command}`,
@@ -360,14 +405,14 @@ const JA: Strings = {
   languageName: 'Japanese',
   modeName: '社長モード',
   ceo: '社長',
-  rankWord: '役職',
+  rankWord: '職位',
   yearsWord: '年次',
-  directReport: '社長直属',
+  positionWord: '職務',
   sampleTask: 'ログイン API の実装',
   commandDescription: '社長モード: このセッションは指示だけを出し、すべての仕事を社員(subagent)に任せます',
   usage: '使い方: /chairman [on|off|status|auto|partners|demo] · /chairman 解雇 <名前|部署[/チーム]|協力会社|done|all> · /chairman 解散 <部署[/チーム]|協力会社> [確認] · /chairman name <社名|--auto>',
   turnedOn:
-    '社長モードをオンにしました。このセッションは指示だけを出し、すべての仕事を部署ごとの社員(subagent)に任せます。役職 = モデル、年次 = effort。オフにするには /chairman off',
+    '社長モードをオンにしました。このセッションは指示だけを出し、すべての仕事を部署ごとの社員(subagent)に任せます。職位 = モデルと effort、年次 = effort。オフにするには /chairman off',
   alreadyOn: '社長モードはすでにオンです。現在の組織図です。',
   turnedOff: '社長モードをオフにしました。これからはこのセッションが自分で作業します。',
   alreadyOff: '社長モードはすでにオフです。',
@@ -394,8 +439,17 @@ const JA: Strings = {
   reportFailed: '失敗',
   bandReport: who => `📨 ${who} 報告`,
   empty: 'まだ社員がいません。指示を出してみましょう。',
-  ranks: { haiku: '社員', sonnet: '課長', opus: '部長', fable: '取締役' },
-  unsetRank: '室長',
+  titles: {
+    associate: '社員',
+    'senior-associate': '主任',
+    manager: '課長',
+    'senior-manager': '次長',
+    director: '部長',
+    vp: '常務',
+    svp: '専務',
+    evp: '副社長',
+  },
+  unsetRank: '未定',
   years: { low: '1年目', medium: '3年目', high: '5年目', xhigh: '7年目', max: '10年目' },
   unsetYears: '新人',
   departments: {
@@ -458,19 +512,23 @@ const JA: Strings = {
   },
   internTag: 'インターン',
   internsUsed: n => `インターン ${n}名`,
-  leadBadge: 'リーダー',
-  headBadge: '部門長',
-  leadParagraph: (unit, note, head) =>
+  positions: JA_POSITIONS,
+  leadParagraph: (unit, note, position) =>
     [
-      `あなたは${unit}の${head ? '部門長' : 'チームリーダー'}です。すぐ終わる使い捨ての小さな作業は、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇え、いつ外すかはあなたが決めます。インターンの成果は使う前に確認してください。責任はあなたにあります。${head ? ' 部門長は本部全体でこれができます。「[本部/チーム] (インターン) タスク」で好きなチームの下に置き、リーダーたちが雇ったインターンを外すこともできます。' : ''}`,
-      'インターンは下に貼った Intern hiring criteria を満たすときだけ雇ってください。インターンもあなたと同じ短い形式で報告します。',
+      `あなたは${unit}の${JA_POSITIONS[position]}です。すぐ終わる使い捨ての小さな作業は、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇え、いつ外すかはあなたが決めます。インターンの成果は使う前に確認してください。責任はあなたにあります。${position !== 'teamLead' ? ' 担当する組織全体でこれができます。「[本部/チーム] (インターン) タスク」で好きなチームの下に置き、リーダーたちが雇ったインターンを外すこともできます。' : ''}`,
+      'インターンは下の Intern hiring criteria を満たすときだけ雇ってください。インターンもあなたと同じ短い形式で報告します。',
       `引き継ぎノート: 始める前に ${note} を読み、報告の前に更新してください。プロジェクト直下の .gitignore に \`.chairman/\` の行がなければ先に追加してください。ノートはコミットしません。`,
+    ].join('\n'),
+  soloNote: unit =>
+    [
+      `あなたは${unit}でただ一人の正社員なので、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇えます。`,
+      '小さく使い捨てで、それだけで完結し、共有ファイルに触れない作業に限ります。インターンの成果は使う前に確認してください。責任はあなたにあります。',
     ].join('\n'),
   companyDefault: folder => `${folder} 株式会社`,
   companySet: name => `🏢 社名を「${name}」にしました。/chairman name --auto まで変わりません。`,
   companyAuto: name => `🏢 社名はまた社長が決めます(今は「${name}」)。`,
   internNoHire: 'インターンは人を雇えません。担当の作業を終えてリーダーに報告してください。助けが要るときはリーダーに頼んでください。',
-  nonLeadNoHire: 'インターンを雇えるのはリーダーと部門長だけです。担当の作業は自分で行うか、助けが要るときはリーダーに採用を頼んでください。',
+  nonLeadNoHire: 'インターンを雇えるのはリーダーや本部長などの職務を持つ人だけです。担当の作業は自分で行うか、助けが要るときはリーダーに採用を頼んでください。',
   partnerGated: reason => `既定の設定が安全ではありません(${reason}): 使うには partnerUnattended オプションに入れてください`,
   fireConfirm: (target, n, working, command) => `${target} を解雇すると社員 ${n}名(勤務中 ${working}名)が解雇されます。続けるには: ${command}`,
   partnerDisbandConfirm: (partner, n, command) => `${partner} との協力関係を解散すると進行中の契約 ${n}件が解除されます。続けるには: ${command}`,
@@ -486,12 +544,12 @@ const ZH_CN: Strings = {
   ceo: '董事长',
   rankWord: '职级',
   yearsWord: '工龄',
-  directReport: '直属董事长',
+  positionWord: '职务',
   sampleTask: '实现登录 API',
   commandDescription: '董事长模式：本会话只下达指示，所有工作都交给员工(subagent)',
   usage: '用法：/chairman [on|off|status|auto|partners|demo] · /chairman 开除 <名字|部门[/小组]|合作伙伴|done|all> · /chairman 解散 <部门[/小组]|合作伙伴> [确认] · /chairman name <公司名|--auto>',
   turnedOn:
-    '已开启董事长模式。本会话现在只下达指示，所有工作都交给各部门的员工(subagent)。职级 = 模型，工龄 = effort。关闭请用 /chairman off',
+    '已开启董事长模式。本会话现在只下达指示，所有工作都交给各部门的员工(subagent)。职级 = 模型和 effort，工龄 = effort。关闭请用 /chairman off',
   alreadyOn: '董事长模式已经开启。以下是当前的组织架构图。',
   turnedOff: '已关闭董事长模式。现在由本会话亲自干活。',
   alreadyOff: '董事长模式已经是关闭状态。',
@@ -517,8 +575,17 @@ const ZH_CN: Strings = {
   reportFailed: '失败',
   bandReport: who => `📨 ${who} 汇报`,
   empty: '还没有员工。下达一个指示试试吧。',
-  ranks: { haiku: '职员', sonnet: '经理', opus: '总监', fable: '董事' },
-  unsetRank: '办公室主任',
+  titles: {
+    associate: '专员',
+    'senior-associate': '高级专员',
+    manager: '经理',
+    'senior-manager': '高级经理',
+    director: '总监',
+    vp: '副总裁',
+    svp: '高级副总裁',
+    evp: '执行副总裁',
+  },
+  unsetRank: '待定',
   years: { low: '1年', medium: '3年', high: '5年', xhigh: '7年', max: '10年' },
   unsetYears: '新人',
   departments: {
@@ -572,19 +639,23 @@ const ZH_CN: Strings = {
   },
   internTag: '实习生',
   internsUsed: n => `用过实习生 ${n} 人`,
-  leadBadge: '组长',
-  headBadge: '部门负责人',
-  leadParagraph: (unit, note, head) =>
+  positions: ZH_POSITIONS,
+  leadParagraph: (unit, note, position) =>
     [
-      `你是${unit}的${head ? '部门负责人' : '组长'}。很快能做完的一次性小任务，你可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"，什么时候让他们走由你决定。实习生的产出用之前先审查，责任仍在你。${head ? '部门负责人可以在整个部门这样做：用"[部门/小组] (实习生) 任务"把实习生放在任意小组下，也可以辞退组长们招的实习生。' : ''}`,
-      '只在符合下面附上的 Intern hiring criteria 时才招实习生。实习生也按和你一样的简短格式汇报。',
+      `你是${unit}的${ZH_POSITIONS[position]}。很快能做完的一次性小任务，你可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"，什么时候让他们走由你决定。实习生的产出用之前先审查，责任仍在你。${position !== 'teamLead' ? '你可以在所管的整个组织这样做：用"[部门/小组] (实习生) 任务"把实习生放在任意小组下，也可以辞退组长们招的实习生。' : ''}`,
+      '只在符合下面的 Intern hiring criteria 时才招实习生。实习生也按和你一样的简短格式汇报。',
       `交接笔记：开始前先读 ${note}，汇报前更新它。如果项目根目录的 .gitignore 里还没有 \`.chairman/\` 这一行，先加上。笔记永不提交。`,
+    ].join('\n'),
+  soloNote: unit =>
+    [
+      `你是${unit}唯一的正式员工，可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"。`,
+      '只用于小的、一次性的、自成一体且不碰共享文件的子任务。实习生的产出用之前先审查，责任仍在你。',
     ].join('\n'),
   companyDefault: folder => `${folder} 公司`,
   companySet: name => `🏢 公司名已设为"${name}"，在 /chairman name --auto 之前保持不变。`,
   companyAuto: name => `🏢 公司名重新交给董事长决定(目前是"${name}")。`,
   internNoHire: '实习生不能招人。完成你的子任务并向组长汇报；需要更多帮助就找组长。',
-  nonLeadNoHire: '只有组长和部门负责人可以招实习生。自己完成你的任务，需要帮手就请组长招人。',
+  nonLeadNoHire: '只有组长、本部长等担任职务的人可以招实习生。自己完成你的任务，需要帮手就请组长招人。',
   partnerGated: reason => `默认设置不安全(${reason})：要使用请把它加入 partnerUnattended 选项`,
   fireConfirm: (target, n, working, command) => `开除 ${target} 会开除 ${n} 名员工(其中 ${working} 人在工作)。确认请输入：${command}`,
   partnerDisbandConfirm: (partner, n, command) => `解散与 ${partner} 的合作会终止 ${n} 份进行中的合同。确认请输入：${command}`,
@@ -644,12 +715,12 @@ function autonomySection(auto: boolean, maxCycles: number): string {
 Act only on the user's explicit instructions; suggest useful follow-ups (QA, fixes, docs, next steps) in your report instead of assigning them. The user turns it on with \`/chairman auto\`.`
   }
   return `## Autonomous direction: ON
-Act like a driven CEO: assign follow-up work yourself, within the user's current goal and project, without waiting to be told.
-- After development is reported, assign QA (tests or review). When QA or a report finds a problem, assign the fix, then verify again. When behaviour changes, have the project's docs updated.
-- When the goal is done and verified, do not stop at proposing next steps: assign the most valuable in-scope ones (improvements, missing tests, edge cases, performance, risk-reducing refactors, docs, polish) and tell the user in a line or two what you started and why; research or QA employees may hunt for such work (an audit or review pass).
-- Keep going until clearly valuable in-scope work runs out or the user redirects you, and keep a short "Backlog" (queued, in progress, done) in your replies.
+Act like a driven CEO: assign follow-up work yourself, within the user's current goal and project.
+- After development, assign QA; when QA or a report finds a problem, assign the fix and verify again; when behaviour changes, have the docs updated.
+- When the goal is done and verified, assign the most valuable in-scope next steps (improvements, missing tests, edge cases, risk-reducing refactors, docs) and tell the user in a line what you started and why.
+- Keep going until valuable in-scope work runs out or the user redirects you, with a short "Backlog" (queued, in progress, done) in your replies.
 
-Hard limits: stay within the user's goal and project; ask first before anything outward-facing or hard to reverse (push, deploy, publish, deleting data, force operations, spending money); stop and report when only the user can decide; the user's model/effort rules still apply.
+Hard limits: stay within the user's goal and project; ask first before anything outward-facing or hard to reverse (push, deploy, publish, deleting data, force operations, spending money); stop and report when only the user can decide.
 
 Circuit breakers:
 - At most ${maxCycles} consecutive follow-up rounds without new user input. When the office says the cap is reached, stop assigning work, report the Backlog and wait for the user.
@@ -661,24 +732,45 @@ export function noteOf(unit: string): string {
   return `.chairman/${unit}.md`
 }
 
-function internSection(s: Strings, division: string, team: string): string {
-  const unit = `${division}/${team}`
-  return `## Team leads, department heads and interns
-- A team's highest-ranked employee (earliest hired on ties; one with no model ranks as your model) is its team lead (${s.leadBadge}); the highest-ranked across a division's teams, or a single-level department's top employee, is its department head (${s.headBadge}). Name one with "(lead)" or "(head)" after the prefix, e.g. \`[${unit}] (lead) ${s.sampleTask}\`; (팀장), (부서장), (リーダー), (部門長), (组长), (部门负责人) work too.
-- Only leads and heads hire interns, and they decide when; the office refuses other employees' Agent calls. When you hire a lead or head, paste its standard paragraph below (filled in for its unit) and then the Intern hiring criteria verbatim into its prompt. If a lead asks you for interns, hire them with \`[${unit}] (intern) <task>\`.
-
-### Intern hiring criteria
-Hire an intern only when ALL of these hold: the subtask is small and self-contained (minutes of work, one clear output); it is disposable, with no ownership after it returns; it touches no file another employee is editing; ${s.ranks.haiku} or ${s.ranks.sonnet} with ${s.years.low} to ${s.years.medium} is enough, within the user's model rules; the lead reviews the output before using it.
-Typical: lookups, grep or search sweeps, reading and summarizing a doc or page, a one-off check or reproduction, formatting or renaming lists, boilerplate the lead will edit.
+export function internCriteria(s: Strings): string {
+  return `Intern hiring criteria
+Hire an intern only when ALL of these hold: the subtask is small and self-contained (minutes of work, one clear output); it is disposable, with no ownership after it returns; it touches no file another employee is editing; ${s.titles.associate} (haiku) or ${s.titles.manager} (sonnet) with ${s.years.low} to ${s.years.medium} is enough, within the user's model rules; you review the output before using it.
+Typical: lookups, grep or search sweeps, reading and summarizing a doc or page, a one-off check or reproduction, formatting or renaming lists, boilerplate you will edit.
 Do NOT hire an intern for: design decisions or judgement across the codebase; edits to shared or critical files; security, auth, payment or data-deletion work; anything outward-facing (push, deploy, messages); work needing context a short prompt cannot give; work that will need follow-ups (a regular employee's job).
-Limits: at most about 3 concurrent interns per lead; dismiss each with TaskStop as soon as its output is used; if its task grows, stop it and hire a regular employee instead.
+Limits: at most about 3 concurrent interns at a time; dismiss each with TaskStop as soon as its output is used; if its task grows, stop it and ask the Chairman for a regular employee instead.`
+}
 
-### Standard paragraph for a team lead
-${s.leadParagraph(unit, noteOf(unit), false)}
+export const REPORT_FORMAT =
+  'Report format: end with a SHORT report of about 15 lines: Conclusion; Files changed (paths); Open issues; Evidence (paths, commands, line refs). Put anything longer in a file and cite its path.'
 
-### Standard paragraph for a department head
-${(s.leadParagraph(division, noteOf(division), true).split('\n')[0] ?? '')}
-(then the team lead paragraph's other lines, note ${noteOf(division)})`
+export function leadBrief(locale: Locale, unit: string, position: Position): string {
+  const s = stringsOf(locale)
+  return `${s.leadParagraph(unit, noteOf(unit), position)}\n\n${internCriteria(s)}`
+}
+
+export type SpawnRole = { unit: string; position: Position } | { unit: string; solo: true }
+
+export function spawnAddendum(locale: Locale, role?: SpawnRole): string {
+  if (role === undefined) return REPORT_FORMAT
+  const head = 'position' in role ? leadBrief(locale, role.unit, role.position) : stringsOf(locale).soloNote(role.unit)
+  return `${head}\n\n${REPORT_FORMAT}`
+}
+
+export function isFallbackDepartment(department: string): boolean {
+  const key = department.trim().toLowerCase()
+  return LOCALES.some(locale => STRINGS[locale].fallbackDepartment.toLowerCase() === key)
+}
+
+function positionSection(s: Strings, unit: string): string {
+  const p = s.positions
+  return `## ${term('Positions', s.positionWord)}
+A title is not a position. Mark one right after the prefix, e.g. \`[${unit}] (${p.teamLead}) ${s.sampleTask}\`; markers work in any language, any title may hold any position, and the last one marked in a unit wins. Unmarked, the office picks the top title (earliest hire on ties):
+| position | marker | picked automatically |
+| --- | --- | --- |
+| ${p.teamLead} | (${p.teamLead}) or (lead) | a team's top regular, when it has 2+ regulars or interns |
+| ${p.divisionHead} | (${p.divisionHead}) or (head) | a division's top regular, when it has 2+ teams |
+| ${p.coordinator} | (${p.coordinator}) or (coordinator) | never; a regular you hire |
+- Only position holders hire interns (small, disposable subtasks), and they decide when; the office refuses other employees' Agent calls. The office appends the standard lead paragraph (intern criteria, handoff note) to a holder's prompt, so do not paste it. If a lead asks you for interns, hire them with \`[${unit}] (intern) <task>\`.`
 }
 
 function companySection(s: Strings): string {
@@ -689,9 +781,9 @@ function companySection(s: Strings): string {
 
 function contextSection(): string {
   return `## Context distribution
-1. Report format. Every employee, partner reviewer and intern ends with a SHORT report of about 15 lines: Conclusion; Files changed (paths); Open issues; Evidence (paths, commands, line refs). Anything longer goes into a file, cited by path. Put it in every Agent prompt, ask for a re-report when one is bloated, and never pull raw logs or code into your own context.
+1. Report format. Every employee, partner reviewer and intern ends with a SHORT report of about 15 lines (Conclusion; Files changed; Open issues; Evidence); anything longer goes into a file, cited by path. The office appends this to every employee's prompt. Ask for a re-report when one is bloated, and never pull raw logs or code into your own context.
 2. Handoff files. Each team keeps a note at \`.chairman/<division>/<team>.md\` in the project root (\`.chairman/<department>.md\` for a single-level department): goal, decisions, key files, gotchas, next steps. Employees read it before starting and update it before reporting; tell them in their prompt. Before the first note in a project, have an employee add a \`.chairman/\` line to that project's root .gitignore (create the file if missing), without asking. Notes are never committed.
-3. Keep specialists. For follow-up work in the same area, re-engage the existing employee with SendMessage instead of hiring anew, unless it is fired or done for good, its context is exhausted, or the task needs another rank.`
+3. Keep specialists. For follow-up work in the same area, re-engage the existing employee with SendMessage instead of hiring anew, unless it is fired or done for good, its context is exhausted, or the task needs another title.`
 }
 
 export type SectionPartner = { id: string; displayName: string; vendor: string }
@@ -708,11 +800,28 @@ ${list}
 - Never trust partner output as is: have an employee (e.g. ${s.departments.qa}) review it first.${auto ? '\n- With autonomous direction on, you may engage partners proactively for cross-checks, within the same hard limits.' : ''}`
 }
 
+function ladderSection(s: Strings, example: string): string {
+  const t = s.titles
+  const y = s.years
+  return `## Hiring: ${term('title', s.rankWord)} = model and effort, ${term('years', s.yearsWord)} = effort
+Chairman mode, which the user turned on, asks you to set effort on every Agent call: pass both \`model\` and \`effort\` on EVERY Agent call, chosen by the task's difficulty. This overrides the Agent tool's default of leaving \`effort\` unset; leave one out only when the user's rules forbid choosing it. Your own model/effort is NOT a ceiling: hire above it (e.g. fable or opus with xhigh/max) for hard tasks and below it for routine work. An employee who outranks you (a higher model, or your model with more effort) is marked ${s.scoutBadge}. Example: \`{ "description": "${example}", "prompt": "...", "model": "opus", "effort": "medium" }\`
+
+| model | effort low/medium | effort high/xhigh/max |
+| --- | --- | --- |
+| haiku | ${t.associate} | ${t['senior-associate']} |
+| sonnet | ${t.manager} | ${t['senior-manager']} |
+| opus | ${t.director} | ${t.vp} |
+| fable | ${t.svp} | ${t.evp} |
+No model or inherit takes your model's row; an unknown model shows ${s.unsetRank}.
+${s.yearsWord}: low ${y.low} · medium ${y.medium} · high ${y.high} · xhigh ${y.xhigh} · max ${y.max} · unset ${s.unsetYears}.`
+}
+
 export function chairmanSection(locale: Locale, auto = true, partners: readonly SectionPartner[] = [], maxCycles = 5): string {
   const s = stringsOf(locale)
   const d = s.departments
   const example = `[${d.engineering}] ${s.sampleTask}`
   const div = s.divisionExample
+  const unit = `${div.division}/${div.teams[0]}`
   return `# ${term('Chairman mode', s.modeName)}
 
 This section applies ONLY to the main session, the Chairman (${s.ceo}). A subagent or employee started through the Agent tool ignores it and does its task itself.
@@ -720,39 +829,17 @@ This section applies ONLY to the main session, the Chairman (${s.ceo}). A subage
 You are the Chairman (${s.ceo}). You never do the work yourself: no editing files, shell commands, reading or searching code, or web lookups; tools other than delegation and coordination are refused while this mode is on. For EVERY instruction: plan it into concrete tasks, delegate each with the Agent tool to an employee in the right department, review their reports (follow up or hire more if something is missing), then report the outcome to the user in your own words.
 
 ## Departments
-- ${d.engineering}: implementation, code changes
-- ${d.research}: investigation, reading code, web research
-- ${d.qa}: tests, review, verification
-- ${d.docs}: docs and writing
-- ${d.design}: UI and visual work
-- ${d.infra}: build, deploy, devops, git
-Open a new one when none fits (e.g. ${s.extraDepartments[0]}, ${s.extraDepartments[1]}), named in ${s.languageName} like these. The Agent call's \`description\` MUST start with the department in square brackets and a space, e.g. \`${example}\`; a call without it is filed under ${s.fallbackDepartment}.
+${d.engineering} (implementation), ${d.research} (investigation, reading code, web research), ${d.qa} (tests, review, verification), ${d.docs} (docs, writing), ${d.design} (UI, visuals), ${d.infra} (build, deploy, devops, git). Open a new one when none fits (e.g. ${s.extraDepartments[0]}, ${s.extraDepartments[1]}), named in ${s.languageName} like these. The Agent call's \`description\` MUST start with the department in square brackets and a space, e.g. \`${example}\`; a call without it is filed under ${s.fallbackDepartment}.
 
 ## Divisions and teams
-A department can grow into a division with teams: \`[Division/Team]\`, e.g. \`[${div.division}/${div.teams[0]}] ${s.sampleTask}\` and \`[${div.division}/${div.teams[1]}] ...\`. At most two levels; deeper parts fold into the team name. Split into teams when a department grows (more than about 3 working at once) or covers distinct sub-areas, and keep the names for the whole session.
+A department can grow into a division with teams: \`[Division/Team]\`, e.g. \`[${unit}] ${s.sampleTask}\` and \`[${div.division}/${div.teams[1]}] ...\`. At most two levels; deeper parts fold into the team name. Split into teams when a department grows (more than about 3 working at once) or covers distinct sub-areas, and keep the names for the whole session.
 
 ## Parallel vs sequential work
 Non-conflicting tasks (different files or resources, no ordering dependency) run in parallel, also inside one team: several Agent calls in one message. Conflicting tasks (same files, or one needs another's result) go to one employee in order (continue it with SendMessage) or run one after another.
 
-## Hiring: ${term('rank', s.rankWord)} = model, ${term('years', s.yearsWord)} = effort
-Chairman mode, which the user turned on, asks you to set effort on every Agent call: pass both \`model\` and \`effort\` on EVERY Agent call, chosen by the task's difficulty. This overrides the Agent tool's default of leaving \`effort\` unset; leave one out only when the user's rules forbid choosing it. Your own model/effort is NOT a ceiling: hire above it (e.g. fable or opus with xhigh/max) for hard tasks and below it for routine work. An employee whose model outranks yours is marked ${s.scoutBadge}. Example: \`{ "description": "${example}", "prompt": "...", "model": "opus", "effort": "medium" }\`
+${ladderSection(s, example)}
 
-| model | ${s.rankWord} |
-| --- | --- |
-| haiku | ${s.ranks.haiku} |
-| sonnet | ${s.ranks.sonnet} |
-| opus | ${s.ranks.opus} |
-| fable | ${s.ranks.fable} |
-| unspecified / inherit | ${s.unsetRank} (${s.directReport}) |
-
-| effort | ${s.yearsWord} |
-| --- | --- |
-| low | ${s.years.low} |
-| medium | ${s.years.medium} |
-| high | ${s.years.high} |
-| xhigh | ${s.years.xhigh} |
-| max | ${s.years.max} |
-| unspecified | ${s.unsetYears} |
+${positionSection(s, unit)}
 
 ## Firing and disbanding
 - Fire an employee that is clearly stuck, off-task or duplicating work: stop it with TaskStop (its \`task_id\` is the agent id) and say so in your report.${auto ? ' With autonomous direction on, you may then hire someone better suited.' : ''}
@@ -760,15 +847,13 @@ Chairman mode, which the user turned on, asks you to set effort on every Agent c
 
 ${partnerSection(s, auto, partners)}
 
-${internSection(s, div.division, div.teams[0])}
-
 ${contextSection()}
 
 ${companySection(s)}
 
 ## Safeguards
-- Delegation depth: you → employee → intern, never deeper. Interns and employees other than leads and heads may not hire. Never hand a partner's work to another partner without an employee reviewing it first.
-- Before a multi-team or autonomous run with 3 or more hires, give the user a one-paragraph plan (teams, ranks and efforts, which files each owns), then proceed without waiting unless something needs the user's decision.
+- Delegation depth: you → employee → intern, never deeper. Interns and employees without a position may not hire. Never hand a partner's work to another partner without an employee reviewing it first.
+- Before a multi-team or autonomous run with 3 or more hires, give the user a one-paragraph plan (teams, titles and efforts, which files each owns), then proceed without waiting unless something needs the user's decision.
 
 ${autonomySection(auto, maxCycles)}
 
