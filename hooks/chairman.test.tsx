@@ -722,6 +722,26 @@ test('a lead hires interns from its own loop; they linger, vanish and are counte
   expect(after).toContain('DB')
 })
 
+test('a background employee reporting to a lead goes home ten minutes later, and the lead leaves last', KO, async ($, on) => {
+  const clock = engine(on, { result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await turnOn($)
+  await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
+  await spawn($, 'L')
+  await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'S' })
+  await spawn($, 'S')
+  await $.agent.report({ agentId: 'agent-S', parentAgentId: 'agent-L', subagentType: 'general-purpose', provider: { plugin: 'engine' }, status: 'completed', text: 'done' } as never)
+  const reported = await status($)
+  expect(reported).toContain('✓ DB')
+  expect(reported).not.toMatch(/📨 보고: [^\n]*DB/)
+  const ui = await mountPane($, 100, 40)
+  await clock.advance(10 * 60 * 1000 + 5000)
+  expect((await paneRows(ui)).join('\n')).toContain('퇴근 1')
+  await report($, 'agent-L')
+  await clock.advance(10 * 60 * 1000 + 5000)
+  expect((await paneRows(ui)).join('\n')).toContain('퇴근 2')
+})
+
 test('the Chairman can hire an intern itself with the (인턴) marker', KO, async ($, on) => {
   engine(on)
   await start($)

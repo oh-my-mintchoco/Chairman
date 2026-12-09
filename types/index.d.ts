@@ -117,7 +117,7 @@ export type ChairmanWorkAction = { at: number; tool: string; what: string; outco
 
 export type ChairmanWorkEntry = { start?: number; end?: number; actions?: ChairmanWorkAction[]; summary?: string[] }
 
-export type ChairmanPaneView = { team?: string; member?: string; open?: string[] }
+export type ChairmanPaneView = { team?: string; member?: string; open?: string[]; scroll?: number }
 
 export type ChairmanOffice = {
   isOn: boolean
@@ -157,6 +157,7 @@ declare module 'claude-code' {
       lift: ChairmanLift
       paneView: ChairmanPaneView
       workLog: Record<string, ChairmanWorkEntry>
+      workActions: Record<string, ChairmanWorkAction[]>
       approvals: Shaped<ChairmanApproval[]>
       loops: Shaped<Record<string, number>>
       turnHires: number

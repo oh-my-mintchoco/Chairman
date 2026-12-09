@@ -477,9 +477,31 @@ function graphemeWidth(cluster: string): number {
   return clusterWidth(cluster)
 }
 
+function simpleWidth(text: string): number {
+  let width = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x20 || (c >= 0x7f && c < 0xa0)) continue
+    if (c < 0x300) width++
+    else if (c >= 0xac00 && c <= 0xd7a3) width += 2
+    else if (c >= 0x2500 && c <= 0x259f) width++
+    else if ((c >= 0x2300 && c <= 0x2bff) || (c >= 0xd800 && c <= 0xdfff) || isExtender(c) || c === 0x200d) return -1
+    else width += isWide(c) ? 2 : 1
+  }
+  return width
+}
+
+const WIDTHS = new Map<string, number>()
+
 export function displayWidth(text: string): number {
+  const simple = simpleWidth(text)
+  if (simple >= 0) return simple
+  const known = WIDTHS.get(text)
+  if (known !== undefined) return known
   let width = 0
   for (const cluster of graphemes(text)) width += graphemeWidth(cluster)
+  if (WIDTHS.size >= 4096) WIDTHS.clear()
+  WIDTHS.set(text, width)
   return width
 }
 
@@ -488,13 +510,17 @@ export function truncate(text: string, max: number): string {
   if (displayWidth(text) <= max) return text
   let out = ''
   let width = 0
-  for (const cluster of graphemes(text)) {
-    const w = graphemeWidth(cluster)
+  for (const cluster of clustersOf(text)) {
+    const w = simpleWidth(cluster) >= 0 ? simpleWidth(cluster) : graphemeWidth(cluster)
     if (width + w > max - 1) break
     out += cluster
     width += w
   }
   return out + '…'
+}
+
+function clustersOf(text: string): string[] {
+  return simpleWidth(text) >= 0 ? text.split('') : graphemes(text)
 }
 
 export function padEnd(text: string, width: number): string {
@@ -550,8 +576,8 @@ export function truncateSegments(segments: readonly ChartSegment[], max: number)
   let width = 0
   for (const segment of segments) {
     let text = ''
-    for (const cluster of graphemes(segment.text)) {
-      const w = graphemeWidth(cluster)
+    for (const cluster of clustersOf(segment.text)) {
+      const w = simpleWidth(cluster) >= 0 ? simpleWidth(cluster) : graphemeWidth(cluster)
       if (width + w > max - 1) {
         out.push({ ...segment, text: text + '…' })
         return out

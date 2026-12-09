@@ -48,6 +48,7 @@ import {
   staffKeyOfPlace,
   titleOf,
   titleText,
+  TITLE_KEYS,
   topOf,
   inPath,
   coordinatedOf,
@@ -60,7 +61,7 @@ import {
   unitKeyOf,
 } from './chart'
 import type { ChartSegment, Place, StaffKey } from './chart'
-import { OPTION_DEFAULT_LOCALE, chairmanSection, isFallbackDepartment, isLocale, localeFromName, reminderOf, resolveLocale, spawnAddendum, stringsOf } from './i18n'
+import { LOCALES, OPTION_DEFAULT_LOCALE, chairmanSection, isFallbackDepartment, isLocale, localeFromName, reminderOf, resolveLocale, spawnAddendum, stringsOf } from './i18n'
 import type { Locale, Position, SectionPartner } from './i18n'
 import { CONFIRM_WORDS, DISBAND_VERBS, FIRE_VERBS, describeMember, isActive, matchFire, matchUnit, pathOf, withoutUnit } from './office'
 import { detectPartnerCommand, findPartner, isEngageable, isGated, mentionsEngagement, partnerArgv, partnerInputError, partnerRegistry, reviewNote } from './partners'
@@ -159,6 +160,7 @@ const offDuty = atom({ plugin: 'chairman', key: 'offDuty' } as const, [] as stri
 const lift = atom({ plugin: 'chairman', key: 'lift' } as const, EMPTY_LIFT as Lift)
 const paneView = atom({ plugin: 'chairman', key: 'paneView' } as const, {} as ChairmanPaneView)
 const workLog = atom({ plugin: 'chairman', key: 'workLog' } as const, {} as Record<string, WorkEntry>)
+const workActions = atom({ plugin: 'chairman', key: 'workActions' } as const, {} as Record<string, WorkAction[]>)
 
 type LocaleDollar = Pick<CoreEngineInterface, 'settings' | 'env'>
 type ClockDollar = StateDollar & Pick<CoreEngineInterface, 'clock'>
@@ -186,6 +188,8 @@ let liftTimer: Timer | undefined
 let liftReady = true
 let motionOff = false
 const lingers = new Map<string, Timer>()
+const inFlight = new Map<string, WorkAction>()
+let scrollMax = 0
 const running = new Map<string, () => unknown>()
 
 export function cyclesOf(value: unknown): number {
@@ -806,6 +810,23 @@ function partnersReply(locale: Locale, installed: ReadonlySet<string>): Reply {
 }
 
 async function clearDemo($: StateDollar): Promise<void> {
+  const ids = new Set((await read($, staff)).filter(one => one.demo === true).map(one => one.id))
+  if (ids.size > 0) {
+    for (const id of ids) {
+      lingers.get(id)?.cancel()
+      lingers.delete(id)
+      inFlight.delete(id)
+    }
+    await update($, offDuty, list => list.filter(id => !ids.has(id)), { lasts: 'transcript' })
+    await update($, lift, state => {
+      let next = state
+      for (const id of ids) next = withdraw(next, id, ['report', 'in', 'out', 'fired']).lift
+      return next.trip !== undefined && ids.has(next.trip.ride.rider.id) ? { tick: next.tick, car: next.car, seq: next.seq, queue: next.queue } : next
+    })
+    const drop = <T,>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.has(id)))
+    await update($, workLog, drop)
+    await update($, workActions, drop)
+  }
   await update($, staff, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
   await update($, reports, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
   await update($, engagements, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
@@ -899,6 +920,12 @@ function riderOf(one: ChairmanEmployee, mood: Mood): Rider {
   return { id: one.id, name: one.name ?? '', rank: one.rank, mood, path: one.department, ...(one.titleKey !== undefined ? { titleKey: one.titleKey } : {}) }
 }
 
+async function refreshMotion($: Pick<CoreEngineInterface, 'settings'>): Promise<void> {
+  try {
+    motionOff = (await $.settings.read({ key: 'prefersReducedMotion' })) === true
+  } catch {}
+}
+
 async function animates($: Pick<CoreEngineInterface, 'session'>): Promise<boolean> {
   if (!liftReady || motionOff) return false
   try {
@@ -943,6 +970,7 @@ function startLift($: TowerDollar): void {
 }
 
 async function ride($: TowerDollar, kind: RideKind, rider: Rider): Promise<void> {
+  await refreshMotion($)
   if (!(await animates($))) return
   const state = await read($, lift)
   const next = enqueue(state, { kind, rider })
@@ -964,22 +992,45 @@ function linger($: TowerDollar, id: string): void {
   } catch {}
 }
 
-async function finished($: TowerDollar, id: string, status: 'done' | 'failed'): Promise<void> {
+async function finished($: TowerDollar, id: string, status: 'done' | 'failed', report = true): Promise<void> {
   try {
     const now = await nowOf($)
     await logWork($, id, entry => ({ ...entry, ...(now !== undefined ? { end: now } : {}) }))
     const one = (await read($, staff)).find(member => member.id === id)
     if (one === undefined) return
-    await ride($, 'report', riderOf(one, status === 'failed' ? 'fail' : 'rep'))
+    if (report) await ride($, 'report', riderOf(one, status === 'failed' ? 'fail' : 'rep'))
     if (status === 'done') linger($, id)
   } catch {}
+}
+
+const NAME_SUFFIXES = new Set([
+  '님',
+  '씨',
+  ...LOCALES.flatMap(locale => [
+    ...TITLE_KEYS.map(key => titleText(key, locale)),
+    ...Object.values(stringsOf(locale).positions),
+    ...Object.values(stringsOf(locale).staffHeads),
+  ]),
+])
+
+export function proposedByMatches(text: string, one: Pick<ChairmanEmployee, 'id' | 'agentId' | 'name'>): boolean {
+  const value = text.trim()
+  if (value === '') return false
+  if (value === one.id || value === one.agentId) return true
+  const name = one.name?.trim() ?? ''
+  if (name === '') return false
+  if (value === name) return true
+  const tokens = value.split(/[\s,.·()[\]【】{}<>:;/|"'`]+/).filter(token => token !== '')
+  if (tokens.includes(name) || tokens.includes(one.id) || (one.agentId !== undefined && tokens.includes(one.agentId))) return true
+  if (name.includes(' ') && value.includes(name)) return true
+  return tokens.some(token => token.startsWith(name) && NAME_SUFFIXES.has(token.slice(name.length)))
 }
 
 async function approvalBlockers($: StateDollar): Promise<Set<string>> {
   const open = (await read($, approvals)).filter(one => (one.status === 'pending' || one.status === 'review') && one.proposedBy !== undefined)
   if (open.length === 0) return new Set()
-  const by = new Set(open.map(one => one.proposedBy ?? ''))
-  return new Set((await read($, staff)).filter(one => by.has(one.id) || (one.agentId !== undefined && by.has(one.agentId)) || (one.name !== undefined && by.has(one.name))).map(one => one.id))
+  const list = (await read($, staff)).filter(one => one.status !== 'fired')
+  return new Set(list.filter(one => open.some(item => proposedByMatches(item.proposedBy ?? '', one))).map(one => one.id))
 }
 
 async function approvalDesk($: StateDollar, locale: Locale): Promise<{ rows: Seg[][]; summary?: string }> {
@@ -1074,10 +1125,7 @@ function outcomeOf(ran: { deny?: unknown; isError?: boolean }): WorkAction['outc
 }
 
 async function noteAction($: StateDollar, id: string, action: WorkAction): Promise<void> {
-  await logWork($, id, entry => ({
-    ...entry,
-    actions: [...(entry.actions ?? []).filter(one => !(one.at === action.at && one.tool === action.tool && one.outcome === 'running')), action].slice(-MAX_ACTIONS),
-  }))
+  await update($, workActions, log => ({ ...log, [id]: [...(log[id] ?? []), action].slice(-MAX_ACTIONS) }))
 }
 
 function summaryLines(text: string): string[] {
@@ -1118,11 +1166,16 @@ async function trackAction<R extends { deny?: unknown; isError?: boolean }>($: S
       if (member !== undefined) {
         id = member.id
         at = (await nowOf($)) ?? 0
-        await noteAction($, id, { at, tool, what, outcome: 'running' })
+        inFlight.set(id, { at, tool, what, outcome: 'running' })
       }
     }
   } catch {}
-  const ran = await run()
+  let ran: R
+  try {
+    ran = await run()
+  } finally {
+    if (id !== undefined && inFlight.get(id)?.at === at) inFlight.delete(id)
+  }
   if (id !== undefined) {
     try {
       await noteAction($, id, { at, tool, what, outcome: outcomeOf(ran) })
@@ -1151,6 +1204,10 @@ async function pressed($: StateDollar & Pick<CoreEngineInterface, 'ui' | 'agent'
         return { ...view, open: [...open] }
       })
     }
+    if (key === 'scroll:up' || key === 'scroll:down') {
+      const step = key === 'scroll:up' ? -SCROLL_STEP : SCROLL_STEP
+      return await setView($, view => ({ ...view, scroll: Math.max(0, Math.min(scrollMax, (view.scroll ?? 0) + step)) }))
+    }
     if (key === 'back') {
       return await setView($, view => {
         const open = view.open !== undefined ? { open: view.open } : {}
@@ -1164,6 +1221,17 @@ async function pressed($: StateDollar & Pick<CoreEngineInterface, 'ui' | 'agent'
     if (key === 'log') await $.ui.view({ agentId: one.agentId })
     if (key === 'stop' && one.status === 'working') await $.agent.call({ tool: 'TaskStop', input: { task_id: one.agentId } })
   } catch {}
+}
+
+const SCROLL_STEP = 4
+
+function drillLog(log: Readonly<Record<string, WorkEntry>>, actions: Readonly<Record<string, WorkAction[]>>): Record<string, WorkEntry> {
+  const out: Record<string, WorkEntry> = {}
+  for (const id of new Set([...Object.keys(log), ...Object.keys(actions), ...inFlight.keys()])) {
+    const now = inFlight.get(id)
+    out[id] = { ...(log[id] ?? {}), actions: [...(actions[id] ?? []), ...(now !== undefined ? [now] : [])] }
+  }
+  return out
 }
 
 function towerElapsed(log: Readonly<Record<string, WorkEntry>>, locale: Locale): (one: ChairmanEmployee) => string {
@@ -1531,7 +1599,10 @@ export const register: Register = (on, options) => {
             kind: { type: 'string', enum: ['hr', 'committee', 'escalation'], description: 'For open: hr or committee.' },
             category: { type: 'string', enum: ['hire', 'rank', 'transfer', 'fire', 'org', 'delete', 'deploy', 'publish', 'parallel', 'force'], description: 'What the item is about.' },
             subject: { type: 'string', description: 'One line: what is proposed.' },
-            proposedBy: { type: 'string', description: 'Who proposed it (an employee name), if not you.' },
+            proposedBy: {
+              type: 'string',
+              description: 'The proposing employee\'s name exactly as the org chart shows it (for example "현우"), without rank or team, if not you. It keeps that employee at work until the item is settled.',
+            },
             reviewers: { type: 'array', items: { type: 'string' }, description: 'Reviewer employee names, as the chart shows them.' },
             verdict: { type: 'string', enum: ['approve', 'reject', 'split'], description: 'The reviewers\' verdict.' },
             summary: { type: 'string', description: "The reviewers' reasons in a line or two." },
@@ -2058,6 +2129,7 @@ export const register: Register = (on, options) => {
         if (e.status === 'failed' || isLongReport(e.text)) await degrade($, one => one.agentId === e.agentId)
         if (isIntern(member)) lingerIntern($, member.id)
         else if (e.parentAgentId === undefined) await addReport($, member.id, status)
+        else await finished($, member.id, status, false)
       }
     } catch {}
     return next(e)
@@ -2075,26 +2147,33 @@ export const register: Register = (on, options) => {
     const off = new Set(await read($, offDuty))
     const view = await read($, paneView)
     const log = await read($, workLog)
-    const now = await nowOf($)
     const terminal = e.surface === 'terminal'
-    const desk = await approvalDesk($, locale)
-    const tower = renderTower({
-      office,
-      locale,
-      kit: avatarKit,
-      width,
-      rows: room,
-      off,
-      lift: await read($, lift),
-      animate: await animates($),
-      expanded: new Set(view.open ?? []),
-      elapsed: towerElapsed(log, locale),
-      desk: desk.rows,
-      ...(desk.summary !== undefined ? { deskSummary: desk.summary } : {}),
-    })
-    const drillInput = { office, locale, kit: avatarKit, width, plan: planOf(office, off, locale), off, log, ...(now !== undefined ? { now } : {}) }
-    const drill: Drill | undefined =
-      view.member !== undefined ? memberView(drillInput, view.member) : view.team !== undefined ? teamView(drillInput, view.team) : undefined
+    let drill: Drill | undefined
+    if (view.member !== undefined || view.team !== undefined) {
+      const now = await nowOf($)
+      const drillInput = { office, locale, kit: avatarKit, width, plan: planOf(office, off, locale), off, log: drillLog(log, await read($, workActions)), ...(now !== undefined ? { now } : {}) }
+      drill = view.member !== undefined ? memberView(drillInput, view.member) : view.team !== undefined ? teamView(drillInput, view.team) : undefined
+    }
+    const desk = drill === undefined ? await approvalDesk($, locale) : { rows: [] }
+    const tower =
+      drill === undefined
+        ? renderTower({
+            office,
+            locale,
+            kit: avatarKit,
+            width,
+            rows: room,
+            off,
+            lift: await read($, lift),
+            animate: await animates($),
+            expanded: new Set(view.open ?? []),
+            elapsed: towerElapsed(log, locale),
+            desk: desk.rows,
+            ...(desk.summary !== undefined ? { deskSummary: desk.summary } : {}),
+            scroll: view.scroll ?? 0,
+          })
+        : undefined
+    scrollMax = tower?.scroll?.max ?? 0
     const segText = (segment: Seg, k: number) => (
       <Text key={`s${k}`} {...textProps(segment, phase)}>
         {segment.text}
@@ -2128,7 +2207,7 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
-    const body = drill === undefined ? centered(terminal ? tower.rows : stripPress(tower.rows), width) : drill.rows
+    const body = drill !== undefined ? drill.rows : tower !== undefined ? centered(terminal ? tower.rows : stripPress(tower.rows), width) : []
     return (
       <Box flexDirection="column">
         {!office.isOn && <Text dimColor>{s.paneOffHint}</Text>}
@@ -2144,7 +2223,7 @@ export const register: Register = (on, options) => {
         <Box key="tower" flexDirection="column" overflowX="scroll">
           {body.map(line)}
         </Box>
-        {drill === undefined && !terminal && tower.targets.length > 0 && (
+        {drill === undefined && !terminal && tower !== undefined && tower.targets.length > 0 && (
           <Box flexDirection="row" flexWrap="wrap" gap={1}>
             {tower.targets.map(target => (
               <Button key={target.key} onPress={() => pressed($, target.key)}>

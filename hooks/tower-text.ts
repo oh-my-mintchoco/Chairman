@@ -19,6 +19,8 @@ export type TowerText = {
   mailbox: string
   mailEmpty: string
   more: (n: number) => string
+  moreUp: (n: number) => string
+  moreDown: (n: number) => string
   offDuty: (n: number) => string
   boarding: string
   queued: (n: number) => string
@@ -82,6 +84,8 @@ const KO: TowerText = {
   mailbox: '우편함',
   mailEmpty: '비어 있음',
   more: n => `(외 ${n}건)`,
+  moreUp: n => `▸ 위로 ${n}층 더`,
+  moreDown: n => `▸ 아래로 ${n}층 더`,
   offDuty: n => `퇴근 ${n}`,
   boarding: '탑승',
   queued: n => `대기 ${n}번`,
@@ -145,6 +149,8 @@ const EN: TowerText = {
   mailbox: 'Mailbox',
   mailEmpty: 'empty',
   more: n => `(+${n} more)`,
+  moreUp: n => `▸ ${n} more floor${n === 1 ? '' : 's'} above`,
+  moreDown: n => `▸ ${n} more floor${n === 1 ? '' : 's'} below`,
   offDuty: n => `off ${n}`,
   boarding: 'boarding',
   queued: n => `queue #${n}`,
@@ -208,6 +214,8 @@ const JA: TowerText = {
   mailbox: '郵便受け',
   mailEmpty: '空',
   more: n => `(他 ${n}件)`,
+  moreUp: n => `▸ 上にあと ${n} 階`,
+  moreDown: n => `▸ 下にあと ${n} 階`,
   offDuty: n => `退勤 ${n}`,
   boarding: '搭乗',
   queued: n => `待ち ${n}番`,
@@ -271,6 +279,8 @@ const ZH: TowerText = {
   mailbox: '信箱',
   mailEmpty: '空',
   more: n => `(另 ${n} 条)`,
+  moreUp: n => `▸ 上方还有 ${n} 层`,
+  moreDown: n => `▸ 下方还有 ${n} 层`,
   offDuty: n => `下班 ${n}`,
   boarding: '乘梯',
   queued: n => `排队第 ${n}`,

@@ -63,6 +63,13 @@ function row(segs: readonly Seg[]): TowerRow {
   return { text: textOf(segs), tone: 'line', segments: [...segs] }
 }
 
+function clampRows(rows: readonly TowerRow[], width: number): TowerRow[] {
+  return rows.map(each => {
+    if (displayWidth(each.text) <= width) return each
+    return row(truncateSegments(each.segments, width) as Seg[])
+  })
+}
+
 function plain(text: string, style: ChartStyle = {}): TowerRow {
   return row(text === '' ? [] : [{ ...style, text }])
 }
@@ -178,7 +185,7 @@ export function teamView(input: DrillInput, key: string): Drill | undefined {
   const reporting = new Set((input.office.reports ?? []).map(one => one.id))
   const people = membersOf(room)
   const interns = room.unit.interns
-  const width = Math.max(24, Math.min(input.width - 2, 98))
+  const width = Math.max(16, Math.min(input.width - 2, 98))
   const panel = width - 2
   const cardOuter = Math.min(30, panel - 2)
   const perRow = Math.max(1, Math.floor((panel - 1) / (cardOuter + 2)))
@@ -222,11 +229,11 @@ export function teamView(input: DrillInput, key: string): Drill | undefined {
     rows.push(plain(''), plain(` ${'─'.repeat(width - 1)}`, DIM))
     for (const report of mine) {
       const rank = titleText(report.titleKey ?? titleOf(report.model, report.effort), input.locale)
-      rows.push(row(new Out().add('   ').add('📨', REPORT).add('   ').add(`${report.name ?? ''} ${rank}`, BOLD).add(` — ${report.task}`).segs))
+      rows.push(row(truncateSegments(new Out().add('   ').add('📨', REPORT).add('   ').add(`${report.name ?? ''} ${rank}`, BOLD).add(` — ${report.task}`).segs, width) as Seg[]))
     }
   }
   const members = people.map((one, i) => ({ key: `member:${one.id}`, label: `[${i + 1}] ${one.name ?? one.rank}`, ...(i < 9 ? { hotkey: String(i + 1) } : {}) }))
-  return { crumbs: crumbsOf(input, room), rows, members }
+  return { crumbs: crumbsOf(input, room), rows: clampRows(rows, input.width), members }
 }
 
 function clock(at: number): string {
@@ -246,7 +253,7 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   const key = titleKeyOf(one)
   const fig = bigFigure(mood, key, input.kit)
   const style = MOODS[off ? 'done' : mood]
-  const width = Math.max(30, Math.min(input.width - 2, 98))
+  const width = Math.max(16, Math.min(input.width - 2, 98))
   const inner = width - 2
   const head = `─ ${baseTitle(room)} · ${one.name ?? one.rank} `
   const rows: TowerRow[] = [row([{ text: ` ╭${truncate(head, inner)}${'─'.repeat(Math.max(0, inner - displayWidth(truncate(head, inner))))}╮`, ...HEAD }])]
@@ -276,7 +283,8 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   for (const action of actions.slice(-6)) {
     const outcome = action.outcome === 'ok' ? 'ok' : action.outcome === 'running' ? t.running : action.outcome === 'denied' ? t.denied : t.error
     const what = truncate(action.what, Math.max(8, Math.min(44, width - 34)))
-    const line = new Out().add(`   ${clock(action.at)}   `, DIM).add(action.tool.padEnd(6, ' '), BOLD).add(`  ${what}`)
+    const tool = truncate(action.tool, Math.max(6, Math.min(24, width - 44)))
+    const line = new Out().add(`   ${clock(action.at)}   `, DIM).add(tool + ' '.repeat(Math.max(0, 6 - displayWidth(tool))), BOLD).add(`  ${what}`)
     const used = displayWidth(textOf(line.segs))
     line.add(' '.repeat(Math.max(1, Math.min(66, width - 14) - used))).add(`→ ${outcome}`, action.outcome === 'ok' ? DIM : action.outcome === 'running' ? {} : { color: 'error' })
     rows.push(row(line.segs))
@@ -287,7 +295,7 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   for (const line of summary.slice(0, 3)) rows.push(plain(`   ${truncate(line, width - 4)}`))
   return {
     crumbs: crumbsOf(input, room, one.name ?? one.rank),
-    rows,
+    rows: clampRows(rows, input.width),
     members: [],
     working: one.status === 'working' && !off,
     ...(one.agentId !== undefined ? { agentId: one.agentId } : {}),

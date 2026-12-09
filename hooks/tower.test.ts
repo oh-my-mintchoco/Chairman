@@ -7,6 +7,7 @@ import { displayWidth, positionsOf } from './chart'
 import { EMPTY_LIFT, QUEUE_CAP, advance, enqueue, isBusy, stepsOf, viewOf, withdraw } from './lift'
 import type { Lift, Rider } from './lift'
 import { LINGER_MS, leavers } from './shift'
+import { memberView, teamView } from './drill'
 import { planOf, renderTower } from './tower'
 import type { TowerInput } from './tower'
 
@@ -143,6 +144,106 @@ describe('building', () => {
     expect(text).not.toContain('직원1 ')
     expect(text).toContain('직원2 ')
     expect(planOf(office, new Set(['1']), 'ko').floors.flatMap(floor => floor.rooms).flatMap(room => room.people).map(one => one.id)).toEqual(['2'])
+  })
+})
+
+const STATES: ChairmanEmployee['status'][] = ['working', 'done', 'failed', 'done']
+const CROWD: ChairmanEmployee[] = []
+for (let d = 0; d < 6; d++) for (let k = 0; k < 6; k++) CROWD.push(person(`d${d}k${k}`, `본부${d}/팀${k % 2}`, STATES[(d + k) % 4], k === 0 ? '부장' : '과장'))
+CROWD.push(person('s1', '감사실', 'done'), person('s2', '인사팀', 'working'), person('a1', '@pay/개발본부/백엔드팀', 'done'), person('a2', '@shop/영업본부', 'working'))
+const TOWER = officeOf(CROWD, {
+  reports: CROWD.filter(one => one.status !== 'working')
+    .slice(0, 5)
+    .map((one, i) => ({ id: one.id, name: one.name, department: one.department, task: one.task, status: one.status === 'failed' ? ('failed' as const) : ('done' as const), seq: i + 1 })),
+})
+
+function busyLift(top: number, ticks: number): Lift {
+  let lift: Lift = EMPTY_LIFT
+  for (const id of ['d0k1', 'd1k1', 'd2k1']) lift = enqueue(lift, { kind: 'report', rider: { id, name: id, rank: '과장', mood: 'rep', path: '본부0/팀1' } }) ?? lift
+  for (let i = 0; i < ticks; i++) lift = advance(lift, top, () => 2)
+  return lift
+}
+
+describe('tall buildings', () => {
+  test('a 40-person, 11-floor building renders a tick in a few milliseconds', () => {
+    const top = planOf(TOWER, new Set(), 'ko').top
+    for (const [width, rows] of [
+      [100, 60],
+      [100, 25],
+      [60, 20],
+    ] as const) {
+      let lift = busyLift(top, 0)
+      const times: number[] = []
+      for (let i = 0; i < 60; i++) {
+        lift = advance(lift, top, () => 2)
+        const office = JSON.parse(JSON.stringify(TOWER)) as ChairmanOffice
+        const t0 = performance.now()
+        const tower = renderTower({ office, locale: 'ko', kit: 'clawd', width, rows, off: new Set(), animate: true, lift })
+        times.push(performance.now() - t0)
+        fits(tower.rows, width, rows)
+      }
+      const warm = times.slice(3)
+      expect(warm.reduce((a, b) => a + b, 0) / warm.length).toBeLessThan(15)
+    }
+  })
+
+  test('every size fits; a building too tall scrolls with more-floors lines and keeps the moving car in view', () => {
+    const top = planOf(TOWER, new Set(), 'ko').top
+    for (const width of [60, 80, 100, 140]) {
+      for (let rows = 8; rows <= 70; rows += 3) {
+        for (const ticks of [0, 6, 14, 25]) fits(draw(TOWER, width, rows, { lift: busyLift(top, ticks) }).rows, width, rows)
+      }
+    }
+    for (let ticks = 0; ticks < 40; ticks++) {
+      const tower = draw(TOWER, 60, 14, { lift: busyLift(top, ticks) })
+      const text = tower.rows.map(row => row.text).join('\n')
+      fits(tower.rows, 60, 14)
+      expect(text).toContain('│11F │')
+      expect(text).toMatch(/│ 1F │ {2}로비/)
+      expect(text).toMatch(/▸ (위로|아래로) \d+층 더/)
+      const lift = busyLift(top, ticks)
+      if (tower.animated && viewOf(lift, top).step !== undefined) expect(tower.rows.some(row => (/│([^│║]{1,7})║/.exec(row.text)?.[1] ?? '').trim() !== '')).toBe(true)
+    }
+    const still = draw(TOWER, 60, 14, { scroll: 0 })
+    expect(still.scroll?.max ?? 0).toBeGreaterThan(0)
+    expect(still.targets.map(one => one.key)).toContain('scroll:down')
+    const down = draw(TOWER, 60, 14, { scroll: still.scroll?.max ?? 0 })
+    expect(down.targets.map(one => one.key)).toContain('scroll:up')
+    expect(down.rows.map(row => row.text).join('\n')).toMatch(/┆ {4}┆ {2}▸ 위로 \d+층 더/)
+  })
+
+  test('folding never merges across an affiliate band or the staff floor, and no rule sits under a band', () => {
+    for (const rows of [20, 23, 25, 28, 31, 35, 40]) {
+      const tower = draw(TOWER, 100, rows)
+      const lines = tower.rows.map(row => row.text)
+      lines.forEach((line, i) => {
+        if (line.includes('╞════╪')) expect(lines[i + 1] ?? '').not.toContain('├────┼')
+        if (/▸ [^│]*스태프/.test(line)) expect(line).not.toMatch(/▸ (영업본부|개발본부|본부\d)[^│]*스태프|▸ 스태프 · /)
+      })
+      for (const line of lines.filter(one => /▸ [^│]* · [^│]*/.test(one) && /│\s*\d+-\d+F│/.test(one))) {
+        const label = /▸ ([^│]*?) {2}/.exec(line)?.[1] ?? ''
+        const names = label.split(' · ')
+        const zones = new Set(names.map(name => (name === '스태프' ? 'staff' : name === '영업본부' ? 'shop' : name === '개발본부' ? 'pay' : 'main')))
+        expect(zones.size).toBe(1)
+      }
+    }
+    const open = draw(TOWER, 100, 400).rows.map(row => row.text)
+    const band = open.findIndex(line => line.includes('🏢 shop'))
+    expect(open[band + 1]).not.toContain('├────┼')
+    expect(open[band]).toContain(' 개발본부 ')
+  })
+
+  test('drill views stay inside the pane at every width, long tool names included', () => {
+    const plan = planOf(TOWER, new Set(), 'ko')
+    const tool = 'mcp__plugin_github_github__add_comment_to_pending_review'
+    const actions = Array.from({ length: 6 }, (_, i) => ({ at: i * 60000, tool, what: '아주 긴 작업 설명 '.repeat(8), outcome: 'ok' as const }))
+    const room = plan.floors.flatMap(floor => floor.rooms).find(one => one.unit.members.some(member => member.id === 'd0k1'))
+    for (let width = 20; width <= 140; width++) {
+      const input = { office: TOWER, locale: 'ko' as const, kit: 'clawd' as const, width, plan, off: new Set<string>(), log: { d0k1: { start: 0, end: 60000, actions, summary: ['요약 '.repeat(40)] } }, now: 600000 }
+      for (const view of [teamView(input, room?.key ?? ''), memberView(input, 'd0k1')]) {
+        for (const row of view?.rows ?? []) expect(displayWidth(row.text)).toBeLessThanOrEqual(width)
+      }
+    }
   })
 })
 
@@ -440,6 +541,70 @@ describe('pane', () => {
     const text = await shown(ui)
     expect(text).toMatch(/\(\^o\^\) {2}\S+ 과장/)
     expect(text).not.toContain('▐▛█▜▌')
+  })
+
+  for (const [extra, stays] of [
+    [' 과장', true],
+    ['님', true],
+    ['X', false],
+  ] as const) {
+    test(`an approval proposed by "name${extra}" ${stays ? 'keeps that employee at work' : 'does not hold anyone'}`, KO, async ($: Engine, on: On) => {
+      const clock = engine(on)
+      await begin($)
+      await hire($, '[QA팀] 회귀', 'sonnet', 'q')
+      await clock.advance(5000)
+      const status = (await $.command.run({ ...RUN, args: 'status' })).text ?? ''
+      const name = /(\S+) \[과장\]/.exec(status)?.[1] ?? ''
+      expect(name).not.toBe('')
+      await $.tool.call({ tool: 'mcp__chairman__Approval', action: 'open', kind: 'committee', category: 'deploy', subject: '배포', proposedBy: `${name}${extra}` } as never)
+      await prompt($)
+      await clock.advance(8000)
+      const ui = await mount($)
+      expect((await shown(ui)).includes('퇴근 1')).toBe(!stays)
+    })
+  }
+
+  test('demo off clears the demo people for good, so a new demo starts with nobody gone home', KO, async ($: Engine, on: On) => {
+    const clock = engine(on)
+    await begin($)
+    await $.command.run({ ...RUN, args: 'demo' })
+    await prompt($)
+    await clock.advance(20000)
+    await $.command.run({ ...RUN, args: 'demo off' })
+    await $.command.run({ ...RUN, args: 'demo' })
+    await clock.advance(100)
+    const ui = await mount($, 120, 80)
+    expect(await shown(ui)).not.toMatch(/퇴근 \d/)
+  })
+
+  test('a tool call writes the action log once and the pane keeps the building unless a drill view is open', KO, async ($: Engine, on: On) => {
+    const clock = engine(on)
+    await begin($)
+    await hire($, '[개발본부/백엔드팀] API', 'sonnet', 'a')
+    const ui = await mount($)
+    await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'tests', agentId: 'agent-a' } as never)
+    await clock.advance(100)
+    const room = (await ui.findAll({ type: 'Button' })).find(one => one.key?.startsWith('room:') === true && one.key.includes('백엔드팀'))
+    await ui.press({ key: room?.key ?? '' })
+    const member = (await ui.findAll({ type: 'Button' })).find(one => one.key?.startsWith('member:') === true)
+    await ui.press({ key: member?.key ?? '' })
+    const person = flat(await ui.drawn())
+    expect(person.match(/Bash/g)?.length ?? 0).toBe(1)
+  })
+
+  test('a tall building scrolls with the more-floors lines', KO, async ($: Engine, on: On) => {
+    engine(on)
+    await begin($)
+    for (const [i, team] of ['본부0/팀0', '본부1/팀1', '@p/개발본부/팀2', '@q/영업본부/팀3', '감사실'].entries()) await hire($, `[${team}] 일`, 'sonnet', `t${i}`)
+    const ui = await mount($, 60, 13)
+    const first = await shown(ui)
+    expect(first.split('\n').length).toBeLessThanOrEqual(13)
+    expect(first).toMatch(/▸ 아래로 \d+층 더/)
+    await ui.press({ key: 'scroll:down' })
+    await ui.press({ key: 'scroll:down' })
+    const next = await shown(ui)
+    expect(next).toMatch(/▸ 위로 \d+층 더/)
+    expect(next).not.toBe(first)
   })
 
   test('a 60-column pane fits its width and height', KO, async ($: Engine, on: On) => {

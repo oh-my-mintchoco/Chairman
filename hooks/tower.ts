@@ -35,7 +35,7 @@ export type TowerRow = { text: string; tone: ChartTone; segments: Seg[] }
 
 export type Room = { key: string; unit: Unit; title: string; people: ChairmanEmployee[]; part: number; parts: number }
 
-export type Floor = { key: string; kind: 'lobby' | 'work' | 'ceo'; label: string; rooms: Room[]; band?: string }
+export type Floor = { key: string; kind: 'lobby' | 'work' | 'ceo'; label: string; rooms: Room[]; band?: string; zone: string }
 
 export type Plan = { floors: Floor[]; top: number; positions: Map<string, Position>; coordinator?: ChairmanEmployee }
 
@@ -54,9 +54,10 @@ export type TowerInput = {
   desk?: readonly (readonly Seg[])[]
   deskSummary?: string
   elapsed?: (one: ChairmanEmployee) => string
+  scroll?: number
 }
 
-export type Tower = { rows: TowerRow[]; targets: Target[]; animated: boolean; plan: Plan; folded: number }
+export type Tower = { rows: TowerRow[]; targets: Target[]; animated: boolean; plan: Plan; folded: number; scroll?: { offset: number; max: number } }
 
 const ROOM_ROWS = 8
 const ROOM_MAX = 40
@@ -192,33 +193,60 @@ function partsOf(unit: Unit, title: string, hidden: ReadonlySet<string>): Room[]
   }))
 }
 
-function floorsOf(rooms: readonly Room[], key: string, label: string): Floor[] {
+function floorsOf(rooms: readonly Room[], key: string, label: string, zone: string): Floor[] {
   const count = Math.ceil(rooms.length / 2)
   return Array.from({ length: count }, (_, i) => ({
     key: `${key}#${i + 1}`,
     kind: 'work' as const,
     label: count > 1 ? `${label} ${i + 1}/${count}` : label,
     rooms: rooms.slice(i * 2, i * 2 + 2),
+    zone,
   }))
 }
 
+const PLANS = new Map<string, Plan>()
+
+function planKey(office: ChairmanOffice, hidden: ReadonlySet<string>, locale: Locale): string {
+  return JSON.stringify([
+    locale,
+    [...hidden].sort(),
+    office.staff,
+    office.hired,
+    office.fired ?? null,
+    office.interns ?? null,
+    office.mainModel ?? null,
+    (office.reports ?? []).map(one => [one.id, one.department, one.partner ?? null]),
+  ])
+}
+
 export function planOf(office: ChairmanOffice, hidden: ReadonlySet<string>, locale: Locale): Plan {
+  const key = planKey(office, hidden, locale)
+  const known = PLANS.get(key)
+  if (known !== undefined) return known
+  const plan = buildPlan(office, hidden, locale)
+  if (PLANS.size >= 16) PLANS.clear()
+  PLANS.set(key, plan)
+  return plan
+}
+
+function buildPlan(office: ChairmanOffice, hidden: ReadonlySet<string>, locale: Locale): Plan {
   const s = stringsOf(locale)
   const t = towerText(locale)
   const reportPaths = (office.reports ?? []).filter(one => one.partner === undefined).map(one => joinPath(splitPath(one.department)))
   const roots = unitsOf(office, { reportPaths, s })
   const positions = positionsOf(office)
-  const floors: Floor[] = [{ key: 'lobby', kind: 'lobby', label: t.lobby, rooms: [] }]
-  const division = (unit: Unit): Floor[] =>
+  const floors: Floor[] = [{ key: 'lobby', kind: 'lobby', label: t.lobby, rooms: [], zone: 'lobby' }]
+  const division = (unit: Unit, zone: string): Floor[] =>
     floorsOf(
       roomsOf(unit, undefined, '').flatMap(one => partsOf(one.unit, one.title, hidden)),
       `${unit.kind}:${unit.path}`,
       unit.name,
+      zone,
     )
-  for (const unit of roots.filter(one => one.kind === 'division')) floors.push(...division(unit))
+  for (const unit of roots.filter(one => one.kind === 'division')) floors.push(...division(unit, 'main'))
   const affiliates = roots.filter(one => one.kind === 'affiliate')
   for (const unit of affiliates) {
-    const group = unit.children.flatMap(division)
+    const group = unit.children.flatMap(child => division(child, `affiliate:${unit.path}`))
     const ceo = unit.staff.find(one => positions.get(one.id) === 'affiliateCeo')
     const band = `🏢 ${unit.name}${ceo !== undefined ? ` · ${s.positions.affiliateCeo} ${ceo.name ?? ceo.rank}` : ''}`
     const first = group[0]
@@ -228,8 +256,8 @@ export function planOf(office: ChairmanOffice, hidden: ReadonlySet<string>, loca
   const staffRooms = STAFF_KEYS.flatMap(key => roots.filter(one => one.kind === 'staff' && one.staffKey === key)).flatMap(unit =>
     roomsOf(unit, unit.icon, '').flatMap(one => partsOf(one.unit, one.title, hidden)),
   )
-  floors.push(...floorsOf(staffRooms, 'staff', t.staffFloor))
-  floors.push({ key: 'ceo', kind: 'ceo', label: '', rooms: [] })
+  floors.push(...floorsOf(staffRooms, 'staff', t.staffFloor, 'staff'))
+  floors.push({ key: 'ceo', kind: 'ceo', label: '', rooms: [], zone: 'ceo' })
   const coordinator =
     affiliates.length >= 2 ? office.staff.find(one => positions.get(one.id) === 'coordinator' && one.status !== 'fired') : undefined
   return { floors, top: floors.length - 1, positions, ...(coordinator !== undefined ? { coordinator } : {}) }
@@ -404,8 +432,16 @@ function labelOf(index: number, last?: number): string {
 type Line =
   | { kind: 'top' }
   | { kind: 'sep'; label: string; up: boolean; down: boolean }
-  | { kind: 'band'; label: string; up: boolean }
-  | { kind: 'body'; floor: number; floors: number[]; first: boolean; segs: Seg[]; folded: boolean; lobby?: boolean }
+  | { kind: 'band'; label: string; up: boolean; down?: boolean; next?: string }
+  | { kind: 'body'; floor: number; floors: number[]; first: boolean; segs: Seg[]; folded: boolean; lobby?: boolean; more?: boolean }
+
+type Entry =
+  | { kind: 'top' }
+  | { kind: 'sep'; label: string; up: boolean; down: boolean }
+  | { kind: 'band'; label: string; up: boolean; down?: boolean; next?: string }
+  | { kind: 'ceo'; floor: number }
+  | { kind: 'fold'; floor: number; last: number }
+  | { kind: 'floor'; floor: number; lobby: boolean }
 
 type Geo = { pad: number; shaft: number; inner: number; room: number; twoCol: boolean; annex: 'right' | 'below' | 'none'; annexWidth: number }
 
@@ -520,7 +556,81 @@ function overlayOf(lift: LiftView | undefined, top: number): Overlay {
   }
 }
 
+function personHeight(one: ChairmanEmployee, ctx: Ctx, density: Density): number {
+  if (isIntern(one)) return 1
+  if (ctx.vacant.has(one.id)) return density.mini ? 1 : 2
+  if (density.mini && one.status === 'working' && !ctx.reporting.has(one.id)) return 1
+  return 2
+}
+
+function isQuiet(one: ChairmanEmployee, ctx: Ctx): boolean {
+  return one.status === 'done' && !ctx.reporting.has(one.id) && !ctx.vacant.has(one.id) && !ctx.waiting.has(one.id)
+}
+
+function roomHeight(room: Room, ctx: Ctx, density: Density): number {
+  let rows = density.spaced ? 2 : 1
+  let quiet = 0
+  for (const one of room.people) {
+    if (density.collapse && isQuiet(one, ctx)) {
+      quiet++
+      continue
+    }
+    rows += personHeight(one, ctx, density) + (density.spaced ? 1 : 0)
+  }
+  return rows + (quiet > 0 ? 1 : 0)
+}
+
+function bodyHeight(floor: Floor, geo: Geo, ctx: Ctx, density: Density): number {
+  if (floor.rooms.length === 0) return 1
+  if (!geo.twoCol) return floor.rooms.reduce((sum, room) => sum + roomHeight(room, ctx, density), 0) + floor.rooms.length - 1
+  const [left, right] = floor.rooms
+  if (left === undefined) return 1
+  if (right === undefined) return roomHeight(left, ctx, density)
+  return Math.max(roomHeight(left, ctx, density), roomHeight(right, ctx, density))
+}
+
+function ceoHeight(geo: Geo, density: Density): number {
+  return geo.inner >= 56 && density.spaced ? 4 : 3
+}
+
+function lobbyHeight(input: TowerInput, density: Density, view: Overlay): number {
+  const delivered = (input.office.reports ?? []).filter(one => !view.undelivered.has(one.id))
+  return 1 + Math.max(1, latestReports(delivered, density.spaced ? 3 : 1).length) + (input.desk?.length ?? 0)
+}
+
+const BODIES = new Map<string, Seg[][]>()
+
+function bodyKey(floor: Floor, geo: Geo, ctx: Ctx, density: Density, press: boolean): string {
+  return JSON.stringify([
+    geo.inner,
+    geo.room,
+    geo.twoCol,
+    density.spaced,
+    density.collapse,
+    density.mini,
+    press,
+    ctx.kit,
+    ctx.locale,
+    floor.rooms.map(room => [
+      room.key,
+      room.title,
+      roomOff(room, ctx),
+      room.people.map(one => [one, ctx.positions.get(one.id) ?? '', ctx.reporting.has(one.id), ctx.vacant.has(one.id), ctx.waiting.get(one.id) ?? 0, ctx.elapsed(one)]),
+    ]),
+  ])
+}
+
 function floorBody(floor: Floor, geo: Geo, ctx: Ctx, density: Density, press: boolean): Seg[][] {
+  const key = bodyKey(floor, geo, ctx, density, press)
+  const known = BODIES.get(key)
+  if (known !== undefined) return known
+  const body = drawBody(floor, geo, ctx, density, press)
+  if (BODIES.size >= 256) BODIES.clear()
+  BODIES.set(key, body)
+  return body
+}
+
+function drawBody(floor: Floor, geo: Geo, ctx: Ctx, density: Density, press: boolean): Seg[][] {
   if (floor.rooms.length === 0) return [blank(geo.inner)]
   if (!geo.twoCol) {
     const rows: Seg[][] = []
@@ -543,65 +653,105 @@ function divided(floor: Floor | undefined, geo: Geo): boolean {
   return floor !== undefined && geo.twoCol && floor.kind === 'work' && floor.rooms.length >= 2
 }
 
-function linesOf(input: TowerInput, plan: Plan, geo: Geo, ctx: Ctx, density: Density, view: Overlay, press: boolean): Line[] {
-  const lines: Line[] = [{ kind: 'top' }]
+function entriesOf(plan: Plan, geo: Geo, density: Density): Entry[] {
+  const entries: Entry[] = [{ kind: 'top' }]
   const floors = plan.floors
   let above: { floor?: Floor; folded: boolean } = { folded: false }
+  const afterBand = (): boolean => entries[entries.length - 1]?.kind === 'band'
   for (let i = plan.top; i >= 0; i--) {
     const floor = floors[i]
     if (floor === undefined) continue
-    const folded = density.fold.has(i)
     if (floor.kind === 'ceo') {
-      ceoRows(input, plan, ctx, geo, density, view).forEach((segs, r) => lines.push({ kind: 'body', floor: i, floors: [i], first: r === 0, segs, folded: false }))
+      entries.push({ kind: 'ceo', floor: i })
       above = { floor, folded: false }
       continue
     }
-    if (folded) {
+    if (density.fold.has(i)) {
       let last = i
       if (density.merge) {
-        while (last - 1 >= 1 && density.fold.has(last - 1) && floors[last]?.band === undefined) last--
+        while (last - 1 >= 1 && density.fold.has(last - 1) && floors[last]?.band === undefined && floors[last - 1]?.zone === floor.zone) last--
       }
-      if (!above.folded && lines[lines.length - 1]?.kind !== 'band') lines.push({ kind: 'sep', label: '', up: divided(above.floor, geo), down: false })
-      const group = floors.slice(last, i + 1)
-      const label = group.map(one => one.label).join(' · ')
-      const keys = group.map(one => one.key).join(',')
-      const out = new Out().add('  ').add(`▸ ${label}`, DIM, press ? `floor:${keys}` : undefined).add('  ')
-      const rooms = group.flatMap(one => one.rooms)
-      if (group.length === 1) {
-        out.add(
-          rooms.map(room => `${room.title} ${roomSummary([room], ctx)}`).join('  ·  ') || '─',
-          DIM,
-        )
-      } else out.add(roomSummary(rooms, ctx), DIM)
-      const range = Array.from({ length: i - last + 1 }, (_, k) => last + k)
-      lines.push({ kind: 'body', floor: last, floors: range, first: true, segs: out.fit(geo.inner), folded: true })
-      if (group.some(one => one.band !== undefined)) {
-        const band = group.find(one => one.band !== undefined)?.band ?? ''
-        lines.push({ kind: 'band', label: band, up: false })
+      if (!above.folded && !afterBand()) entries.push({ kind: 'sep', label: '', up: divided(above.floor, geo), down: false })
+      entries.push({ kind: 'fold', floor: i, last })
+      const band = floors.slice(last, i + 1).find(one => one.band !== undefined)?.band
+      if (band !== undefined) {
+        entries.push({ kind: 'band', label: band, up: false })
         above = { folded: false }
       } else above = { folded: true }
       i = last
       continue
     }
-    if ((floor.kind !== 'lobby' && floor.label !== '') || lines[lines.length - 1]?.kind !== 'band') {
-      lines.push({ kind: 'sep', label: floor.kind === 'lobby' ? '' : floor.label, up: !above.folded && divided(above.floor, geo), down: divided(floor, geo) })
-    }
-    const body = floor.kind === 'lobby' ? lobbyRows(input, ctx, geo, density, view) : floorBody(floor, geo, ctx, density, press)
-    body.forEach((segs, r) => lines.push({ kind: 'body', floor: i, floors: [i], first: r === 0, segs, folded: false, ...(floor.kind === 'lobby' ? { lobby: true } : {}) }))
+    const band = entries[entries.length - 1]
+    if (band?.kind === 'band') {
+      if (floor.kind !== 'lobby' && floor.label !== '') band.next = floor.label
+      band.down = divided(floor, geo)
+    } else entries.push({ kind: 'sep', label: floor.kind === 'lobby' ? '' : floor.label, up: !above.folded && divided(above.floor, geo), down: divided(floor, geo) })
+    entries.push({ kind: 'floor', floor: i, lobby: floor.kind === 'lobby' })
     if (floor.band !== undefined) {
-      lines.push({ kind: 'band', label: floor.band, up: divided(floor, geo) })
+      entries.push({ kind: 'band', label: floor.band, up: divided(floor, geo) })
       above = { folded: false }
     } else above = { floor, folded: false }
+  }
+  return entries
+}
+
+function entryHeight(entry: Entry, input: TowerInput, plan: Plan, geo: Geo, ctx: Ctx, density: Density, view: Overlay): number {
+  if (entry.kind === 'ceo') return ceoHeight(geo, density)
+  if (entry.kind !== 'floor') return 1
+  if (entry.lobby) return lobbyHeight(input, density, view)
+  const floor = plan.floors[entry.floor]
+  return floor === undefined ? 0 : bodyHeight(floor, geo, ctx, density)
+}
+
+function foldSegs(plan: Plan, i: number, last: number, geo: Geo, ctx: Ctx, press: boolean): Seg[] {
+  const group = plan.floors.slice(last, i + 1)
+  const label = group.map(one => one.label).join(' · ')
+  const keys = group.map(one => one.key).join(',')
+  const out = new Out().add('  ').add(`▸ ${label}`, DIM, press ? `floor:${keys}` : undefined).add('  ')
+  const rooms = group.flatMap(one => one.rooms)
+  if (group.length === 1) out.add(rooms.map(room => `${room.title} ${roomSummary([room], ctx)}`).join('  ·  ') || '─', DIM)
+  else out.add(roomSummary(rooms, ctx), DIM)
+  return out.fit(geo.inner)
+}
+
+function linesOf(entries: readonly Entry[], input: TowerInput, plan: Plan, geo: Geo, ctx: Ctx, density: Density, view: Overlay, press: boolean): Line[] {
+  const lines: Line[] = []
+  for (const entry of entries) {
+    if (entry.kind === 'top' || entry.kind === 'sep' || entry.kind === 'band') lines.push(entry)
+    else if (entry.kind === 'ceo') {
+      ceoRows(input, plan, ctx, geo, density, view).forEach((segs, r) => lines.push({ kind: 'body', floor: entry.floor, floors: [entry.floor], first: r === 0, segs, folded: false }))
+    } else if (entry.kind === 'fold') {
+      const range = Array.from({ length: entry.floor - entry.last + 1 }, (_, k) => entry.last + k)
+      lines.push({ kind: 'body', floor: entry.last, floors: range, first: true, segs: foldSegs(plan, entry.floor, entry.last, geo, ctx, press), folded: true })
+    } else {
+      const floor = plan.floors[entry.floor]
+      if (floor === undefined) continue
+      const body = entry.lobby ? lobbyRows(input, ctx, geo, density, view) : floorBody(floor, geo, ctx, density, press)
+      body.forEach((segs, r) => lines.push({ kind: 'body', floor: entry.floor, floors: [entry.floor], first: r === 0, segs, folded: false, ...(entry.lobby ? { lobby: true } : {}) }))
+    }
   }
   return lines
 }
 
 function sepText(label: string, width: number, at: number | undefined, up: boolean, down: boolean, line: string): string {
-  const junction = at !== undefined && (up || down) ? (line === '═' ? (up ? '╧' : '═') : up && down ? '┼' : up ? '┴' : '┬') : line
+  const junction = at !== undefined && (up || down) ? (line === '═' ? (up && down ? '╪' : up ? '╧' : '╤') : up && down ? '┼' : up ? '┴' : '┬') : line
   const stop = at ?? width
   const head = label !== '' ? truncate(`${line} ${label} `, Math.max(0, stop - 1)) : ''
   const left = head + line.repeat(Math.max(0, stop - displayWidth(head)))
   return at === undefined ? left : left + junction + line.repeat(Math.max(0, width - at - 1))
+}
+
+function bandSegs(label: string, next: string | undefined, width: number, at: number | undefined, up: boolean, down: boolean): Seg[] {
+  const text = sepText(label, width, at, up, down, '═')
+  if (next === undefined) return [{ text, ...HEAD }]
+  const head = displayWidth(sepText(label, width, undefined, false, false, '═').replace(/═+$/, ''))
+  const start = Math.max(head + 2, at !== undefined && at < width ? at + 2 : 0)
+  const room = width - start - 1
+  if (room < 4) return [{ text, ...HEAD }]
+  const tail = truncate(` ${next} `, room)
+  const chars = [...text]
+  const keep = chars.length - displayWidth(tail) - 1
+  return [{ text: chars.slice(0, keep).join(''), ...HEAD }, { text: tail, ...DIM }, { text: chars.slice(chars.length - 1).join(''), ...HEAD }]
 }
 
 function fitText(text: string, width: number): string {
@@ -662,7 +812,8 @@ function assemble(lines: readonly Line[], geo: Geo, view: Overlay | undefined, k
       return out.segs
     }
     if (line.kind === 'sep') out.add(`├${'─'.repeat(LABEL)}┼${sepText(line.label, geo.inner, at, line.up, line.down, '─')}┤`)
-    else if (line.kind === 'band') out.add(`╞${'═'.repeat(LABEL)}╪`).add(sepText(line.label, geo.inner, at, line.up, false, '═'), HEAD).add('╡')
+    else if (line.kind === 'band') out.add(`╞${'═'.repeat(LABEL)}╪`).append(bandSegs(line.label, line.next, geo.inner, at, line.up, line.down === true)).add('╡')
+    else if (line.more === true) out.add(`┆${' '.repeat(LABEL)}┆`, DIM).append(line.segs).add('┆', DIM)
     else out.add(`│${line.first ? labelOf(line.floors[0] ?? line.floor, line.floors[line.floors.length - 1]) : ' '.repeat(LABEL)}│`).append(line.segs).add('│')
     if (view !== undefined && geo.shaft > 0) {
       const slot = carRows.get(i)
@@ -832,14 +983,17 @@ function densities(plan: Plan, ctx: Ctx, view: Overlay, expanded: ReadonlySet<st
   return out
 }
 
-export function renderTower(input: TowerInput): Tower {
-  const animate = input.animate && input.width >= 56 && input.lift !== undefined
-  const result = drawTower(input, animate)
-  if (!animate || result.fits) return result.tower
-  return drawTower(input, false).tower
+type Layout = {
+  animate: boolean
+  plan: Plan
+  view: Overlay
+  ctx: Ctx
+  geo: Geo
+  annex: { right: string[][]; below: Seg[][]; width: number }
+  densities: Density[]
 }
 
-function drawTower(input: TowerInput, animate: boolean): { tower: Tower; fits: boolean } {
+function layoutOf(input: TowerInput, animate: boolean): Layout {
   const state = animate ? input.lift : undefined
   const hidden = hiddenOf(input.off, state)
   const plan = planOf(input.office, hidden, input.locale)
@@ -848,43 +1002,113 @@ function drawTower(input: TowerInput, animate: boolean): { tower: Tower; fits: b
   const ctx = ctxOf(input, plan, hidden, view, lift)
   const annex = partnerRows(input, ctx)
   const geo = geoOf(input.width, annex.width, animate)
-  const expanded = input.expanded ?? new Set<string>()
-  const press = true
-  let best: { rows: Seg[][]; folded: number; fits: boolean } | undefined
-  for (const density of densities(plan, ctx, view, expanded, geo.twoCol)) {
-    const rows = compose(input, plan, geo, ctx, density, animate ? view : undefined, annex, press)
-    const fits = rows.length <= input.rows
-    best = { rows, folded: density.fold.size, fits }
-    if (fits) break
-  }
-  const rows = best?.rows ?? []
-  const targets: Target[] = []
-  for (const segs of rows) for (const seg of segs) if (seg.press !== undefined && !targets.some(one => one.key === seg.press)) targets.push({ key: seg.press, label: seg.text.trim() })
-  return {
-    tower: {
-      rows: rows.map(segs => ({ text: textOf(segs), tone: 'line' as const, segments: segs })),
-      targets,
-      animated: animate,
-      plan,
-      folded: best?.folded ?? 0,
-    },
-    fits: best?.fits ?? true,
-  }
+  return { animate, plan, view, ctx, geo, annex, densities: densities(plan, ctx, view, input.expanded ?? new Set<string>(), geo.twoCol) }
 }
 
-function compose(
-  input: TowerInput,
-  plan: Plan,
-  geo: Geo,
-  ctx: Ctx,
-  density: Density,
-  view: Overlay | undefined,
-  annex: { right: string[][]; below: Seg[][]; width: number },
-  press: boolean,
-): Seg[][] {
-  const overlay = view ?? overlayOf(undefined, plan.top)
-  const lines = linesOf(input, plan, geo, ctx, density, overlay, press)
-  const body = assemble(lines, geo, view, input.kit)
+function frameRows(input: TowerInput, layout: Layout, density: Density, entries: readonly Entry[]): number {
+  const { plan, geo, ctx, view, annex } = layout
+  let rows = (density.roof ? 5 : 1) + 2 + 1 + (geo.annex === 'below' ? annex.below.length : 0)
+  for (const entry of entries) rows += entryHeight(entry, input, plan, geo, ctx, density, view)
+  return rows
+}
+
+function fitting(input: TowerInput, layout: Layout): { density: Density; entries: Entry[] } | undefined {
+  for (const density of layout.densities) {
+    const entries = entriesOf(layout.plan, layout.geo, density)
+    if (frameRows(input, layout, density, entries) <= input.rows) return { density, entries }
+  }
+  return undefined
+}
+
+export function renderTower(input: TowerInput): Tower {
+  const canAnimate = input.animate && input.width >= 56 && input.lift !== undefined
+  const moving = canAnimate ? layoutOf(input, true) : undefined
+  const fit = moving !== undefined ? fitting(input, moving) : undefined
+  if (moving !== undefined && fit !== undefined) return finish(input, moving, fit.density, fit.entries)
+  const still = layoutOf(input, false)
+  const stillFit = fitting(input, still)
+  if (stillFit !== undefined) return finish(input, still, stillFit.density, stillFit.entries)
+  const layout = moving ?? still
+  const density = layout.densities[layout.densities.length - 1] ?? layout.densities[0]
+  if (density === undefined) return finish(input, layout, { spaced: false, roof: false, fold: new Set(), collapse: true, merge: true, mini: false }, [])
+  return finish(input, layout, density, entriesOf(layout.plan, layout.geo, density), true)
+}
+
+type Window = { lines: Line[]; offset: number; max: number }
+
+function windowOf(lines: readonly Line[], budget: number, input: TowerInput, layout: Layout, t: TowerText, geo: Geo, press: boolean): Window {
+  let headEnd = 1
+  while (true) {
+    const line = lines[headEnd]
+    if (line === undefined || line.kind !== 'body' || line.floor !== layout.plan.top) break
+    headEnd++
+  }
+  const lobbyAt = lines.findIndex(line => line.kind === 'body' && line.lobby === true)
+  const tailStart = lobbyAt < 0 ? lines.length : lines[lobbyAt - 1]?.kind === 'sep' ? lobbyAt - 1 : lobbyAt
+  const head = lines.slice(0, headEnd)
+  const middle = lines.slice(headEnd, Math.max(headEnd, tailStart))
+  const tail = lines.slice(Math.max(headEnd, tailStart))
+  const room = Math.max(0, budget - head.length - tail.length)
+  if (middle.length <= room) return { lines: [...lines], offset: 0, max: 0 }
+  const step = layout.view.step
+  const focus = layout.animate && step !== undefined ? [...(step.rider === 'car' ? [] : [layout.view.riderFloor]), layout.view.car].filter(one => one > 0 && one !== layout.plan.top) : []
+  const place = (show: number): { offset: number; up: boolean; down: boolean; max: number } => {
+    const max = Math.max(0, middle.length - show)
+    let offset = Math.max(0, Math.min(max, input.scroll ?? 0))
+    for (const floor of focus) {
+      const at = middle.findIndex(line => line.kind === 'body' && line.floors.includes(floor))
+      if (at < 0) continue
+      if (at < offset) offset = at
+      else if (at >= offset + show) offset = Math.min(max, at - show + 1)
+    }
+    return { offset, up: offset > 0, down: offset + show < middle.length, max }
+  }
+  let show = Math.max(0, room - 2)
+  let spot = place(show)
+  const wide = place(Math.max(0, room - 1))
+  if (room >= 1 && Number(wide.up) + Number(wide.down) <= 1) {
+    show = Math.max(0, room - 1)
+    spot = wide
+  }
+  const visible = new Set(middle.slice(spot.offset, spot.offset + show).flatMap(line => (line.kind === 'body' ? line.floors : [])))
+  const floorsIn = (list: readonly Line[]): number => new Set(list.flatMap(line => (line.kind === 'body' ? line.floors.filter(one => !visible.has(one)) : []))).size
+  const more = (dir: 'up' | 'down', n: number): Line => ({
+    kind: 'body',
+    floor: -1,
+    floors: [],
+    first: false,
+    folded: true,
+    more: true,
+    segs: new Out().add('  ').add(dir === 'up' ? t.moreUp(n) : t.moreDown(n), DIM, press ? `scroll:${dir}` : undefined).fit(geo.inner),
+  })
+  const shown = [
+    ...(spot.up ? [more('up', floorsIn(middle.slice(0, spot.offset)))] : []),
+    ...middle.slice(spot.offset, spot.offset + show),
+    ...(spot.down ? [more('down', floorsIn(middle.slice(spot.offset + show)))] : []),
+  ]
+  return { lines: [...head, ...shown, ...tail], offset: spot.offset, max: spot.max }
+}
+
+function finish(input: TowerInput, layout: Layout, density: Density, entries: readonly Entry[], clip = false): Tower {
+  const { plan, geo, ctx, view, annex, animate } = layout
+  const press = true
+  let lines = linesOf(entries, input, plan, geo, ctx, density, view, press)
+  let scroll: { offset: number; max: number } | undefined
+  let roof = roofRows(input, geo, ctx, density.roof, plan.floors.length, density.fold.size)
+  let help: Seg[][] = [new Out().add(' '.repeat(geo.pad + 3)).add(ctx.t.help, DIM).segs]
+  const below: Seg[][] = geo.annex === 'below' ? annex.below.map(segs => fit(segs, input.width)) : []
+  if (clip) {
+    let fixed = roof.length + 2 + help.length + below.length
+    if (lines.length + fixed > input.rows && help.length > 0) {
+      help = []
+      fixed--
+    }
+    const window = windowOf(lines, input.rows - fixed, input, layout, ctx.t, geo, press)
+    lines = window.lines
+    scroll = { offset: window.offset, max: window.max }
+    if (lines.length + fixed > input.rows && roof.length > 0) roof = []
+  }
+  const body = assemble(lines, geo, animate ? view : undefined, input.kit)
   const box = geo.pad + 1 + LABEL + 1 + geo.inner + 1 + (geo.shaft > 0 ? geo.shaft + 1 : 0)
   const total = box + (geo.annex === 'right' ? annex.width + 2 : 0)
   if (geo.annex === 'right') {
@@ -896,11 +1120,20 @@ function compose(
       row.push({ text: ' '.repeat(Math.max(0, box - width)) }, ...(k === 2 ? [{ text: gap, ...PARTNER }] : [{ text: gap }]), ...annexSegs(parts, annexMood(input, k)))
     })
   }
-  const roof = roofRows(input, geo, ctx, density.roof, plan.floors.length, density.fold.size)
-  const ground = groundRows(input, geo, ctx, view, total)
-  const below: Seg[][] = geo.annex === 'below' ? annex.below.map(segs => fit(segs, input.width)) : []
-  const help: Seg[] = new Out().add(' '.repeat(geo.pad + 3)).add(ctx.t.help, DIM).segs
-  return [...roof, ...body, ...ground, ...below, help]
+  const ground = groundRows(input, geo, ctx, animate ? view : undefined, total)
+  const rows = [...roof, ...body, ...ground, ...below, ...help]
+  if (clip && rows.length > input.rows && textOf(ground[1] ?? []).trim() === '') rows.splice(roof.length + body.length + 1, 1)
+  if (clip && rows.length > input.rows) rows.splice(Math.max(0, input.rows))
+  const targets: Target[] = []
+  for (const segs of rows) for (const seg of segs) if (seg.press !== undefined && !targets.some(one => one.key === seg.press)) targets.push({ key: seg.press, label: seg.text.trim() })
+  return {
+    rows: rows.map(segs => ({ text: textOf(segs), tone: 'line' as const, segments: segs })),
+    targets,
+    animated: animate,
+    plan,
+    folded: density.fold.size,
+    ...(scroll !== undefined ? { scroll } : {}),
+  }
 }
 
 function annexMood(input: TowerInput, k: number): Mood | undefined {
