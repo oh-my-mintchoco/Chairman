@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import type { Engine, FoundElement } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 import { REPORT_FORMAT, STRINGS } from './i18n'
 
@@ -97,20 +97,25 @@ async function mountBand($: Engine) {
   })
 }
 
-function rowText(found: FoundElement): string {
-  return found.children
-    .map(child => {
-      if (typeof child === 'string') return child
-      const element = child as { children?: unknown[] }
-      return (element.children ?? []).filter(part => typeof part === 'string').join('')
-    })
-    .join('')
+function flat(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (node !== null && typeof node === 'object') return ((node as { children?: unknown[] }).children ?? []).map(flat).join('')
+  return ''
 }
 
-async function paneRows(ui: { findAll: (query: { type: string }) => Promise<FoundElement[]> }): Promise<string[]> {
-  return (await ui.findAll({ type: 'Text' }))
-    .filter(found => found.props.wrap === 'truncate-end')
-    .map(rowText)
+function scrollBox(node: unknown): { children?: unknown[] } | undefined {
+  if (node === null || typeof node !== 'object') return undefined
+  const element = node as { props?: Record<string, unknown>; children?: unknown[] }
+  if (element.props?.key === 'tower') return element
+  for (const child of element.children ?? []) {
+    const found = scrollBox(child)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+async function paneRows(ui: { drawn: () => Promise<unknown> }): Promise<string[]> {
+  return (scrollBox(await ui.drawn())?.children ?? []).map(flat)
 }
 
 function submit(text: string, kind = 'composer', command?: string, turnId?: string) {
@@ -302,7 +307,7 @@ test('the Agent call model and effort pass through untouched', KO, async ($, on)
   expect(seen).toEqual([{ model: 'fable', effort: 'max' }])
 })
 
-test('the office pane draws the org chart on every surface', KO, async ($, on) => {
+test('the office pane draws the building on every surface', KO, async ($, on) => {
   engine(on)
   await start($)
   await $.command.run({ ...RUN, args: 'on' })
@@ -311,9 +316,11 @@ test('the office pane draws the org chart on every surface', KO, async ($, on) =
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await mountPane($, 60, 20, surface)
     const rows = await paneRows(ui)
-    expect(rows.some(row => row.includes('🧪 QA팀 (근무중 0 · '))).toBe(true)
-    expect(rows.some(row => /└─? +(📨 )?\S+ \[사원\] 1년차 +✓ 회귀/.test(row))).toBe(true)
-    expect(rows.some(row => row.startsWith('📨 보고: QA팀'))).toBe(true)
+    expect(rows.some(row => row.includes('🧪 QA팀'))).toBe(true)
+    expect(rows.some(row => /\S+ 사원 {2}📨/.test(row))).toBe(true)
+    expect(rows.some(row => row.includes('사장 (나)'))).toBe(true)
+    expect(rows.some(row => row.includes('1F │  로비'))).toBe(true)
+    expect((await ui.findAll({ type: 'Button' })).some(found => found.key === 'room:division:QA팀#1')).toBe(true)
     await ui.unmount()
   }
 })
@@ -363,7 +370,7 @@ test('employees get distinct Korean names that stay put', KO, async ($, on) => {
   expect(await status($)).toBe(first)
   const ui = await mountPane($, 120, 40)
   const rows = (await paneRows(ui)).join('\n')
-  for (const name of names) expect(rows).toContain(`${name ?? ''} 【상무】 5년차`)
+  for (const name of names) expect(rows).toContain(`${name ?? ''} 상무`)
   await ui.unmount()
 })
 
@@ -418,6 +425,7 @@ test('the working marker blinks while someone works and stops after', KO, async 
   await hire($, '[개발팀] 긴 작업', 'opus', 'high')
 
   const ui = await mountPane($, 100, 30)
+  await ui.press({ key: 'room:division:개발팀#1' })
   const marker = async () => (await ui.findAll({ type: 'Text' })).find(found => found.text === '●')
   const phases: boolean[] = []
   for (let i = 0; i < 4; i++) {
@@ -448,10 +456,9 @@ test('the pane centers the chart block and opens large', KO, async ($, on) => {
 
   const ui = await mountPane($, 140, 60)
   const rows = await paneRows(ui)
-  const body = rows.filter(row => !row.startsWith('👔 사장 모드') && !row.startsWith('📨 보고'))
   const lead = (row: string) => row.length - row.trimStart().length
-  expect(rows[0]?.startsWith('👔 사장 모드 ON')).toBe(true)
-  expect(Math.min(...body.filter(row => row.trim() !== '').map(lead))).toBeGreaterThan(10)
+  expect(rows.some(row => row.includes('🏢  본사 빌딩'))).toBe(true)
+  expect(Math.min(...rows.filter(row => row.trim() !== '').map(lead))).toBeGreaterThan(10)
   await ui.unmount()
 })
 
@@ -740,7 +747,7 @@ test('the company is named after the folder, then by the Company tool, and the u
   expect(themed).toContain('🏢 페이플로우')
   expect(themed).toContain('┌─ 페이플로우 ─')
   expect(themed).toContain('🤝 원장 연구소 (Antigravity)')
-  expect((await paneRows(await mountBand($))).join('\n')).toContain('원장 연구소 (Antigravity)')
+  expect(flat(await (await mountBand($)).drawn())).toContain('원장 연구소 (Antigravity)')
 
   const mine = await $.command.run({ ...RUN, args: 'name 내 회사' })
   expect(mine.text).toContain('"내 회사"')
@@ -1159,7 +1166,9 @@ test('an office head hires interns into its own office, and the office path fire
   expect(text).toMatch(/└ ▸ 플랫폼실 · 실장 \S+\n +├ \S+ \[과장\] 1년차 ● 정리\n +├ \S+ \[과장\] 1년차 ● 문서\n +├ ↳ 인턴 \S+ ● 조사/)
   const ui = await mountPane($, 120, 40)
   const rows = (await paneRows(ui)).join('\n')
-  expect(rows).toMatch(/▸ 플랫폼실 · 실장 \S+/)
+  expect(rows).toContain('💻 플랫폼실 ')
+  expect(rows).toMatch(/\S+ 상무 · 실장/)
+  expect(rows).toMatch(/\S+ 인턴 · 조사/)
   expect(rows).not.toContain('*')
   await ui.unmount()
   const ask = await $.command.run({ ...RUN, args: '폭파 개발본부/플랫폼실' })
@@ -1215,8 +1224,10 @@ test('a staff unit holds teams in any locale alias and disbands whole or by team
   const ui = await mountPane($, 160, 60)
   const rows = (await paneRows(ui)).join('\n')
   expect(rows).toContain('🛂 감사실')
-  expect(rows).toMatch(/ ├ 📨 보안팀 \(근무중 0 · 완료 2 · 누적 2명\)\n.* │ ├ 📨 \S+ \[과장\] 1년차 · 팀장 ✓ 점검/)
-  expect(rows).toMatch(/ └ 📨 Security \(근무중 0 · 완료 1 · 누적 1명\)\n.*   └ 📨 \S+ \[과장\] 1년차 ✓ check/)
+  expect(rows).toMatch(/🛂 보안팀 +📨 2/)
+  expect(rows).toMatch(/\S+ 과장 · 팀장/)
+  expect(rows).toContain('🛂 Security')
+  expect(rows).toContain('🏢 pay')
   await ui.unmount()
   const one = await $.command.run({ ...RUN, args: 'fire Audit/Security' })
   expect(one.text).toContain('🔥 1명 해고')

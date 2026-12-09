@@ -53,6 +53,16 @@
       "title": "Autonomous cycle cap",
       "description": "How many follow-up rounds the Chairman may run in autonomous mode without new user input before it stops and reports the backlog.",
       "default": 5
+    },
+    "avatar": {
+      "type": "string",
+      "title": "Avatar set",
+      "description": "How employees are drawn in the office pane: clawd (default, Clawd-style figures) or face (text emoticons with the same footprint).",
+      "options": [
+        "clawd",
+        "face"
+      ],
+      "default": "clawd"
     }
   }
 }

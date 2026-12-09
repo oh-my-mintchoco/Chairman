@@ -1,0 +1,442 @@
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+
+import type { ChairmanEmployee, ChairmanOffice } from '../types'
+import { displayWidth, positionsOf } from './chart'
+import { EMPTY_LIFT, QUEUE_CAP, advance, enqueue, isBusy, stepsOf, viewOf, withdraw } from './lift'
+import type { Lift, Rider } from './lift'
+import { LINGER_MS, leavers } from './shift'
+import { planOf, renderTower } from './tower'
+import type { TowerInput } from './tower'
+
+const MODEL_OF: Record<string, string> = { 사원: 'haiku', 과장: 'sonnet', 부장: 'opus', 상무: 'opus' }
+
+function person(id: string, department: string, status: ChairmanEmployee['status'] = 'working', rank = '과장', extra: Partial<ChairmanEmployee> = {}): ChairmanEmployee {
+  const model = MODEL_OF[rank]
+  return { id, name: `직원${id}`, department, task: `일 ${id}`, rank, years: '3년차', status, ...(model !== undefined ? { model } : {}), ...extra }
+}
+
+function officeOf(staff: ChairmanEmployee[], extra: Partial<ChairmanOffice> = {}): ChairmanOffice {
+  const hired: Record<string, number> = {}
+  for (const one of staff) hired[one.department] = (hired[one.department] ?? 0) + 1
+  return { isOn: true, isAuto: true, staff, hired, ...extra }
+}
+
+function draw(office: ChairmanOffice, width: number, rows: number, more: Partial<TowerInput> = {}) {
+  return renderTower({ office, locale: 'ko', kit: 'clawd', width, rows, off: new Set(), animate: true, lift: EMPTY_LIFT, ...more })
+}
+
+function fits(lines: readonly { text: string }[], width: number, rows: number): void {
+  for (const line of lines) expect(displayWidth(line.text)).toBeLessThanOrEqual(width)
+  expect(lines.length).toBeLessThanOrEqual(rows)
+}
+
+const SMALL = officeOf([person('1', '개발본부/백엔드팀', 'working', '부장'), person('2', '개발본부/프론트엔드팀', 'done'), person('3', 'QA팀', 'failed', '사원')])
+
+const LARGE = officeOf([
+  ...Array.from({ length: 6 }, (_, i) => person(`b${i}`, '개발본부/백엔드팀', i < 2 ? 'working' : 'done')),
+  ...Array.from({ length: 3 }, (_, i) => person(`f${i}`, '개발본부/프론트엔드팀', 'done')),
+  person('m1', '마케팅본부/콘텐츠팀', 'done'),
+  person('m2', '마케팅본부/광고팀', 'done'),
+  person('m3', '마케팅본부/브랜드팀', 'working'),
+  person('q1', 'QA팀', 'done'),
+  person('r1', '리서치팀', 'done'),
+  person('a1', '감사실', 'done'),
+  person('p1', '@pay/개발본부', 'done'),
+])
+
+describe('building', () => {
+  test('a small company stacks the lobby, the division floors and the CEO office', () => {
+    const tower = draw(SMALL, 100, 60)
+    const text = tower.rows.map(row => row.text).join('\n')
+    fits(tower.rows, 100, 60)
+    expect(tower.animated).toBe(true)
+    expect(text).toContain('🏢  본사 빌딩')
+    expect(text).toContain('사장 (나) · 🤖 자율 지시 ON')
+    expect(text).toContain('👑')
+    expect(text).toMatch(/│ 1F │ {2}로비/)
+    expect(text).toMatch(/│ 2F │ {2}💻 백엔드팀 +│ {2}💻 프론트엔드팀/)
+    expect(text).toContain('─ 개발본부 ─')
+    expect(text).toContain('═[4F]══╗')
+    expect(text).toContain('▐▛█▜▌  직원1 부장')
+    expect(text).toContain('▐▚█▞▌  직원3 사원')
+    expect(text.indexOf('│ 4F │')).toBeLessThan(text.indexOf('│ 1F │'))
+    expect(tower.targets.map(one => one.key)).toEqual(expect.arrayContaining(['room:division:QA팀#1']))
+  })
+
+  test('a large company splits crowded rooms and adds floors, affiliates last below the staff', () => {
+    const tower = draw(LARGE, 100, 200)
+    const text = tower.rows.map(row => row.text).join('\n')
+    fits(tower.rows, 100, 200)
+    expect(text).toContain('백엔드팀 1/2')
+    expect(text).toContain('백엔드팀 2/2')
+    expect(text).toContain('개발본부 1/')
+    expect(text).toContain('🛂 감사실')
+    expect(text).toContain('🏢 pay')
+    expect(tower.plan.floors[0]?.kind).toBe('lobby')
+    expect(tower.plan.floors[tower.plan.top]?.kind).toBe('ceo')
+    for (const floor of tower.plan.floors) expect(floor.rooms.length).toBeLessThanOrEqual(2)
+    const staffFloor = tower.plan.floors.findIndex(floor => floor.rooms.some(room => room.unit.staffKey !== undefined))
+    const divisionFloor = tower.plan.floors.findIndex(floor => floor.label.startsWith('마케팅본부'))
+    expect(staffFloor).toBeGreaterThan(divisionFloor)
+  })
+
+  test('a short pane folds the quiet floors first and keeps the busy ones open', () => {
+    const tower = draw(LARGE, 100, 34)
+    const text = tower.rows.map(row => row.text).join('\n')
+    fits(tower.rows, 100, 34)
+    expect(tower.folded).toBeGreaterThan(0)
+    expect(text).toContain('▸ ')
+    expect(text).toContain('직원m3 과장')
+    expect(text).toContain('직원b0 과장')
+    expect(tower.targets.some(one => one.key.startsWith('floor:'))).toBe(true)
+  })
+
+  test('60 columns puts the partner annex below; a short pane goes static and drops the roof sign', () => {
+    const office = officeOf([person('1', 'QA팀', 'done')], {
+      engagements: [{ id: 'e1', partner: 'codex', task: '리뷰', status: 'working', department: 'QA팀' } as never],
+    })
+    const tower = draw(office, 60, 60)
+    const text = tower.rows.map(row => row.text).join('\n')
+    fits(tower.rows, 60, 60)
+    expect(text).toContain('═[3F]══╗')
+    expect(text).toMatch(/┄┄ 🤝 협력사 +\[o_o\] codex/)
+    expect(tower.animated).toBe(true)
+    const short = draw(LARGE, 60, 16)
+    fits(short.rows, 60, 16)
+    expect(short.rows.map(row => row.text).join('\n')).not.toContain('|>')
+    const tiny = draw(LARGE, 50, 16)
+    const tinyText = tiny.rows.map(row => row.text).join('\n')
+    fits(tiny.rows, 50, 16)
+    expect(tiny.animated).toBe(false)
+    expect(tinyText).not.toContain('║')
+    expect(tinyText).not.toContain('|>')
+    expect(tinyText).toContain('🏢 본사 빌딩 · 10층')
+  })
+
+  test('the face avatar set keeps the Clawd footprint', () => {
+    const clawd = draw(SMALL, 100, 60)
+    const face = draw(SMALL, 100, 60, { kit: 'face' })
+    const text = face.rows.map(row => row.text).join('\n')
+    expect(text).toContain('(o_o)  직원1 부장')
+    expect(text).toContain('(x_x)  직원3 사원')
+    expect(text).not.toContain('▐▛█▜▌')
+    expect(face.rows.length).toBe(clawd.rows.length)
+    face.rows.forEach((row, i) => expect(displayWidth(row.text)).toBe(displayWidth(clawd.rows[i]?.text ?? '')))
+  })
+
+  test('people who left work are counted on their room and hidden from it', () => {
+    const office = officeOf([person('1', 'QA팀', 'done'), person('2', 'QA팀', 'done')])
+    const tower = draw(office, 100, 60, { off: new Set(['1']) })
+    const text = tower.rows.map(row => row.text).join('\n')
+    expect(text).toContain('퇴근 1')
+    expect(text).not.toContain('직원1 ')
+    expect(text).toContain('직원2 ')
+    expect(planOf(office, new Set(['1']), 'ko').floors.flatMap(floor => floor.rooms).flatMap(room => room.people).map(one => one.id)).toEqual(['2'])
+  })
+})
+
+function rider(id: string): Rider {
+  return { id, name: id, rank: '과장', mood: 'rep', path: 'QA팀' }
+}
+
+function run(lift: Lift, top: number, floor: number, ticks: number): Lift[] {
+  const out: Lift[] = []
+  let state = lift
+  for (let i = 0; i < ticks; i++) {
+    state = advance(state, top, () => floor)
+    out.push(state)
+  }
+  return out
+}
+
+describe('elevator', () => {
+  test('a report ride calls the car, boards, climbs to the top floor and delivers', () => {
+    const queued = enqueue(EMPTY_LIFT, { kind: 'report', rider: rider('a') })
+    expect(queued?.queue.length).toBe(1)
+    const frames = run(queued ?? EMPTY_LIFT, 5, 2, 80)
+    const views = frames.map(state => viewOf(state, 5))
+    const doors = views.map(view => view.step?.door ?? '-')
+    expect(views[0]?.step?.car).toBe(4)
+    expect(views[0]?.step?.dir).toBe('v')
+    expect(doors.indexOf('open')).toBeLessThan(doors.indexOf('deliver'))
+    expect(views.find(view => view.step?.door === 'open')?.step?.car).toBe(2)
+    expect(views.find(view => view.step?.door === 'deliver')?.step?.car).toBe(5)
+    expect(views.some(view => view.step?.dir === '^' && view.step.car === 3)).toBe(true)
+    expect(views.find(view => view.step?.vacant === true)?.step?.rider).toBe('car')
+    const trip = frames[0]?.trip
+    expect(trip).toBeDefined()
+    const length = trip === undefined ? 0 : stepsOf(trip).length
+    expect(isBusy(frames[length] ?? EMPTY_LIFT)).toBe(false)
+    expect(frames[length]?.car).toBe(5)
+  })
+
+  test('climbing takes the real floor count, at most 1.2 seconds', () => {
+    const climb = (top: number) => {
+      const trip = advance(enqueue(EMPTY_LIFT, { kind: 'report', rider: rider('a') }) ?? EMPTY_LIFT, top, () => 1).trip
+      return trip === undefined ? 0 : stepsOf(trip).filter(step => step.dir === '^').length
+    }
+    expect(climb(3)).toBe(2 * 3)
+    expect(climb(12) * 60).toBeLessThanOrEqual(1200 + 60 * 11)
+    expect(climb(12)).toBeGreaterThan(climb(3))
+  })
+
+  test('riders queue up to the cap, reports go first, and a crowd rides fast', () => {
+    let lift: Lift = EMPTY_LIFT
+    lift = enqueue(lift, { kind: 'out', rider: rider('o') }) ?? lift
+    lift = enqueue(lift, { kind: 'report', rider: rider('a') }) ?? lift
+    lift = enqueue(lift, { kind: 'report', rider: rider('a') }) ?? lift
+    lift = enqueue(lift, { kind: 'report', rider: rider('b') }) ?? lift
+    expect(lift.queue.length).toBe(QUEUE_CAP)
+    expect(enqueue(lift, { kind: 'report', rider: rider('c') })).toBeUndefined()
+    const started = advance(lift, 4, () => 1)
+    expect(started.trip?.ride.rider.id).toBe('a')
+    expect(started.trip?.fast).toBe(true)
+    expect(viewOf(started, 4).waiting.map(one => one.rider.id)).toEqual(['b', 'o'])
+    const pulled = withdraw(started, 'o', ['out'])
+    expect(pulled.removed).toEqual(['out'])
+    expect(pulled.lift.queue.map(one => one.rider.id)).toEqual(['b'])
+  })
+
+  test('leaving rides down and out the door; a fired rider carries a box; arriving rides up', () => {
+    const out = run(enqueue(EMPTY_LIFT, { kind: 'out', rider: rider('a') }) ?? EMPTY_LIFT, 4, 2, 60).map(state => viewOf(state, 4).step)
+    const places = out.map(step => step?.rider)
+    expect(places.indexOf('lobby')).toBeGreaterThan(places.indexOf('car'))
+    expect(places.indexOf('road')).toBeGreaterThan(places.indexOf('lobby'))
+    expect(out.some(step => step?.dir === 'v' && step.car === 1)).toBe(true)
+    const fired = run(enqueue(EMPTY_LIFT, { kind: 'fired', rider: rider('a') }) ?? EMPTY_LIFT, 4, 2, 60).map(state => viewOf(state, 4).step?.door)
+    expect(fired).toContain('box')
+    const back = run(enqueue(EMPTY_LIFT, { kind: 'in', rider: rider('a') }) ?? EMPTY_LIFT, 4, 2, 60).map(state => viewOf(state, 4).step)
+    const backPlaces = back.map(step => step?.rider)
+    expect(backPlaces[0]).toBe('road')
+    expect(backPlaces.indexOf('car')).toBeGreaterThan(backPlaces.indexOf('lobby'))
+    expect(back.some(step => step?.dir === '^' && step.car === 2)).toBe(true)
+  })
+})
+
+describe('going home', () => {
+  const lead = person('L', '개발본부/백엔드팀', 'done', '부장')
+  const crew = person('C', '개발본부/백엔드팀', 'done')
+  const failed = person('F', '개발본부/백엔드팀', 'failed')
+  const staff = [lead, crew, failed]
+  const positions = positionsOf({ staff, hired: { '개발본부/백엔드팀': 3 } })
+  const base = { staff, off: new Set<string>(), positions, doneAt: { L: 0, C: 0 }, now: 0, busy: new Set<string>(), blocked: new Set<string>() }
+
+  test('the next prompt sends everyone home, the team lead last', () => {
+    expect(positions.get('L')).toBeDefined()
+    expect(leavers({ ...base, trigger: 'prompt' })).toEqual(['C', 'F', 'L'])
+  })
+
+  test('ten minutes after done sends done people home; failed ones wait for a prompt', () => {
+    expect(leavers({ ...base, trigger: 'timer', now: LINGER_MS - 1 })).toEqual([])
+    expect(leavers({ ...base, trigger: 'timer', now: LINGER_MS })).toEqual(['C'])
+    expect(leavers({ ...base, trigger: 'timer', now: LINGER_MS, off: new Set(['C', 'F']) })).toEqual(['L'])
+  })
+
+  test('people still riding or waiting on approval stay', () => {
+    expect(leavers({ ...base, trigger: 'prompt', busy: new Set(['C']) })).toEqual(['F'])
+    expect(leavers({ ...base, trigger: 'prompt', blocked: new Set(['F']) })).toEqual(['C'])
+  })
+})
+
+function engine(on: On) {
+  const clock = mock.clock(on)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__chairman__${e.name}` } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('tool.offer', () => ({ isOffered: true }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e, next) => (String(e.tool).startsWith('mcp__') ? next(e) : { result: { status: 'completed', agentId: `agent-${String((e as { tool_use_id?: string }).tool_use_id)}` } }))
+  on('agent.spawn', (_, e) => ({ model: 'claude-sonnet-5', agentId: `agent-${e.tool_use_id}` }))
+  on('agent.call', () => ({ value: { result: {} } }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  return clock
+}
+
+const KO = { options: { language: 'ko' } } as const
+
+const RUN = { command: 'chairman', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } } as const
+
+async function begin($: Engine) {
+  await $.session.start({ cwd: '/x/acme', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...RUN, args: 'on' })
+}
+
+async function hire($: Engine, description: string, model: string, id: string) {
+  return $.tool.call({ tool: 'Agent', description, prompt: 'x', model, effort: 'low', tool_use_id: id } as never)
+}
+
+async function mount($: Engine, columns = 100, rows = 50) {
+  return $.ui.mount({
+    plugin: 'chairman',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'chairman-office',
+    props: { title: 'x', isFocused: false, placement: 'full', view: {}, bodyColumns: columns, scroll: { offset: 0, bodyRows: rows } },
+  } as never)
+}
+
+function flat(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (node !== null && typeof node === 'object') return ((node as { children?: unknown[] }).children ?? []).map(flat).join('')
+  return ''
+}
+
+function towerBox(node: unknown): { children?: unknown[] } | undefined {
+  if (node === null || typeof node !== 'object') return undefined
+  const element = node as { props?: Record<string, unknown>; children?: unknown[] }
+  if (element.props?.key === 'tower') return element
+  for (const child of element.children ?? []) {
+    const found = towerBox(child)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
+async function shown(ui: { drawn: () => Promise<unknown> }): Promise<string> {
+  return (towerBox(await ui.drawn())?.children ?? []).map(flat).join('\n')
+}
+
+async function prompt($: Engine) {
+  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never)
+}
+
+describe('pane', () => {
+  test('a report rides the elevator to the CEO office and lands in the mailbox', KO, async ($: Engine, on: On) => {
+    const clock = engine(on)
+    await begin($)
+    const ui = await mount($)
+    await hire($, '[QA팀] 회귀', 'sonnet', 'q')
+    expect(await shown(ui)).toContain('📨⏳')
+    expect(await shown(ui)).toContain('우편함   비어 있음')
+    await clock.advance(400)
+    expect(await shown(ui)).toMatch(/·····  \S+ 과장 · 탑승/)
+    let delivered = false
+    for (let i = 0; i < 20 && !delivered; i++) {
+      await clock.advance(120)
+      delivered = (await shown(ui)).includes('📨▐▙█▟▌')
+    }
+    expect(delivered).toBe(true)
+    expect(await shown(ui)).toContain('📨 보고 1건')
+    await clock.advance(2000)
+    const settled = await shown(ui)
+    expect(settled).toMatch(/우편함 {3}\S+ 과장 — 회귀/)
+    expect(settled).toContain('═[3F]══╗')
+  })
+
+  test('the next prompt sends finished people home and re-engaging brings them back', KO, async ($: Engine, on: On) => {
+    const clock = engine(on)
+    await begin($)
+    const ui = await mount($)
+    await hire($, '[QA팀] 회귀', 'sonnet', 'q')
+    await clock.advance(5000)
+    await prompt($)
+    await clock.advance(400)
+    expect(await shown(ui)).toMatch(/·····  \S+ 과장 · 탑승/)
+    let walked = false
+    for (let i = 0; i < 30 && !walked; i++) {
+      await clock.advance(60)
+      walked = (await shown(ui)).includes('과장 · 퇴근')
+    }
+    expect(walked).toBe(true)
+    await clock.advance(3000)
+    expect(await shown(ui)).toContain('퇴근 1')
+    await $.tool.call({ tool: 'SendMessage', to: 'agent-q', message: 'again' } as never)
+    await clock.advance(120)
+    expect(await shown(ui)).toContain('과장 · 출근')
+    await clock.advance(5000)
+    expect(await shown(ui)).not.toContain('퇴근 1')
+  })
+
+  test('done people leave on their own after ten minutes', KO, async ($: Engine, on: On) => {
+    const clock = engine(on)
+    await begin($)
+    const ui = await mount($)
+    await hire($, '[QA팀] 회귀', 'sonnet', 'q')
+    await clock.advance(LINGER_MS - 1000)
+    expect(await shown(ui)).not.toContain('퇴근 1')
+    await clock.advance(10000)
+    expect(await shown(ui)).toContain('퇴근 1')
+  })
+
+  test('a fired employee leaves carrying a box', KO, async ($: Engine, on: On) => {
+    const clock = engine(on)
+    await begin($)
+    const ui = await mount($)
+    await hire($, '[QA팀] 회귀', 'sonnet', 'q')
+    await clock.advance(5000)
+    await $.command.run({ ...RUN, args: 'fire QA팀' })
+    let boxed = false
+    for (let i = 0; i < 40 && !boxed; i++) {
+      await clock.advance(60)
+      boxed = (await shown(ui)).includes('📦')
+    }
+    expect(boxed).toBe(true)
+  })
+
+  test('rooms open a team view, members open an employee view, and b goes back', KO, async ($: Engine, on: On) => {
+    engine(on)
+    await begin($)
+    await hire($, '[개발본부/백엔드팀] API', 'opus', 'a')
+    await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'b')
+    const ui = await mount($)
+    const room = (await ui.findAll({ type: 'Button' })).find(one => one.key?.startsWith('room:') === true && one.key.includes('백엔드팀'))
+    await ui.press({ key: room?.key ?? '' })
+    const team = flat(await ui.drawn())
+    expect(team).toContain('🏢 Acme 주식회사  ›  💻 개발본부  ›  백엔드팀')
+    expect(team).toContain('╭─ [1] ')
+    expect(team).toContain('╭─ [2] ')
+    expect(team).toContain('인원 2')
+    const buttons = await ui.findAll({ type: 'Button' })
+    expect(buttons.map(one => one.props.hotkey)).toEqual(expect.arrayContaining(['b', '1', '2']))
+    await ui.press({ key: 'member:b' })
+    const person = flat(await ui.drawn())
+    expect(person).toContain('최근 행동')
+    expect(person).toContain('보고 요약')
+    expect(person).toMatch(/›  백엔드팀  ›  \S+/)
+    expect(await ui.find({ key: 'log' })).toBeDefined()
+    expect(await ui.find({ key: 'stop' })).toBeUndefined()
+    await ui.press({ key: 'back' })
+    expect(flat(await ui.drawn())).toContain('╭─ [2] ')
+    await ui.press({ key: 'back' })
+    expect(await shown(ui)).toContain('본사 빌딩')
+    expect(await ui.find({ key: 'back' })).toBeUndefined()
+  })
+
+  test('a folded floor opens when pressed', KO, async ($: Engine, on: On) => {
+    engine(on)
+    await begin($)
+    for (let i = 0; i < 6; i++) await hire($, `[본부${i}/팀${i}] 일`, 'sonnet', `h${i}`)
+    const ui = await mount($, 100, 30)
+    const folds = (await ui.findAll({ type: 'Button' })).filter(one => one.key?.startsWith('floor:') === true)
+    expect(folds.length).toBeGreaterThan(0)
+    const key = folds[0]?.key ?? ''
+    await ui.press({ key })
+    expect((await ui.findAll({ type: 'Button' })).some(one => one.key === key)).toBe(false)
+  })
+
+  test('the avatar setting switches the pane to the face set', { options: { language: 'ko', avatar: 'face' } }, async ($: Engine, on: On) => {
+    engine(on)
+    await begin($)
+    await hire($, '[QA팀] 회귀', 'sonnet', 'q')
+    const ui = await mount($)
+    const text = await shown(ui)
+    expect(text).toMatch(/\(\^o\^\) {2}\S+ 과장/)
+    expect(text).not.toContain('▐▛█▜▌')
+  })
+
+  test('a 60-column pane fits its width and height', KO, async ($: Engine, on: On) => {
+    engine(on)
+    await begin($)
+    for (let i = 0; i < 4; i++) await hire($, `[개발본부/팀${i}] 일`, 'sonnet', `n${i}`)
+    const ui = await mount($, 60, 24)
+    const lines = (await shown(ui)).split('\n')
+    expect(lines.length).toBeLessThanOrEqual(24)
+    for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(60)
+  })
+})

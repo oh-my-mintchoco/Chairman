@@ -70,6 +70,26 @@ export type ChairmanCompany = {
   byUser?: boolean
 }
 
+export type ChairmanAvatar = 'clawd' | 'face'
+
+export type ChairmanMood = 'work' | 'done' | 'rep' | 'fail'
+
+export type ChairmanRideKind = 'report' | 'in' | 'out' | 'fired'
+
+export type ChairmanRider = { id: string; name: string; rank: string; titleKey?: ChairmanTitleKey; mood: ChairmanMood; path: string }
+
+export type ChairmanRide = { kind: ChairmanRideKind; rider: ChairmanRider; seq: number }
+
+export type ChairmanTrip = { ride: ChairmanRide; start: number; from: number; floor: number; top: number; fast: boolean }
+
+export type ChairmanLift = { tick: number; car: number; seq: number; trip?: ChairmanTrip; queue: ChairmanRide[] }
+
+export type ChairmanWorkAction = { at: number; tool: string; what: string; outcome: 'ok' | 'error' | 'denied' | 'running' }
+
+export type ChairmanWorkEntry = { start?: number; end?: number; actions?: ChairmanWorkAction[]; summary?: string[] }
+
+export type ChairmanPaneView = { team?: string; member?: string; open?: string[] }
+
 export type ChairmanOffice = {
   isOn: boolean
   isAuto?: boolean
@@ -103,6 +123,10 @@ declare module 'claude-code' {
       installedPartners: string[]
       sessionModel: string
       sessionEffort: string
+      offDuty: string[]
+      lift: ChairmanLift
+      paneView: ChairmanPaneView
+      workLog: Record<string, ChairmanWorkEntry>
     }
   }
 }

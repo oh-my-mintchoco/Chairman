@@ -1,7 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, Register, StateDollar, Timer } from 'claude-code'
 
-import type { ChairmanCompany, ChairmanEmployee, ChairmanEngagement, ChairmanEngagementStatus, ChairmanOffice, ChairmanReport, ChairmanStatus } from '../types'
+import type { ChairmanCompany, ChairmanEmployee, ChairmanEngagement, ChairmanEngagementStatus, ChairmanOffice, ChairmanPaneView, ChairmanReport, ChairmanStatus } from '../types'
+import { kitOf } from './avatar'
+import type { AvatarKit, Mood } from './avatar'
+import { elapsedText, memberView, teamView } from './drill'
+import type { Drill, WorkAction, WorkEntry } from './drill'
+import { EMPTY_LIFT, TICK_MS, advance, enqueue, isBusy, stepsOf, withdraw } from './lift'
+import type { Lift, RideKind, Rider } from './lift'
+import { LINGER_MS, leavers } from './shift'
+import type { ShiftTrigger } from './shift'
+import { floorOfMember, hiddenOf, planOf, renderTower } from './tower'
+import type { Seg, TowerRow } from './tower'
+import { towerText } from './tower-text'
 import {
   designatedOf,
   effortLevelOf,
@@ -18,7 +29,7 @@ import {
   positionUnit,
   companyTitle,
   renderChart,
-  renderPaneRows,
+  displayWidth,
   scopesOf,
   splitPath,
   staffKeyOfPlace,
@@ -87,6 +98,11 @@ const legacyEngagements = atom({ plugin: 'chairman', key: 'engagements' } as con
   shape: 'engagements-1',
 })
 
+const offDuty = atom({ plugin: 'chairman', key: 'offDuty' } as const, [] as string[])
+const lift = atom({ plugin: 'chairman', key: 'lift' } as const, EMPTY_LIFT as Lift)
+const paneView = atom({ plugin: 'chairman', key: 'paneView' } as const, {} as ChairmanPaneView)
+const workLog = atom({ plugin: 'chairman', key: 'workLog' } as const, {} as Record<string, WorkEntry>)
+
 type LocaleDollar = Pick<CoreEngineInterface, 'settings' | 'env'>
 type ClockDollar = StateDollar & Pick<CoreEngineInterface, 'clock'>
 type AgentDollar = StateDollar & Pick<CoreEngineInterface, 'agent'>
@@ -106,6 +122,11 @@ let cycleArmed = false
 let cachedLocale: Locale | undefined
 let blinker: Timer | undefined
 let registry: PartnerSpec[] = partnerRegistry({ templates: '', enabled: '' })
+let avatarKit: AvatarKit = 'clawd'
+let liftTimer: Timer | undefined
+let liftReady = true
+let motionOff = false
+const lingers = new Map<string, Timer>()
 const running = new Map<string, () => unknown>()
 
 export function cyclesOf(value: unknown): number {
@@ -424,7 +445,7 @@ async function pushReport($: StateDollar, report: Omit<ChairmanReport, 'seq'>): 
   )
 }
 
-async function addReport($: StateDollar, id: string, status: 'done' | 'failed'): Promise<void> {
+async function addReport($: TowerDollar, id: string, status: 'done' | 'failed'): Promise<void> {
   const one = (await read($, staff)).find(member => member.id === id)
   if (one === undefined || one.status === 'fired' || isIntern(one)) return
   await pushReport($, {
@@ -437,6 +458,7 @@ async function addReport($: StateDollar, id: string, status: 'done' | 'failed'):
     ...(one.model !== undefined ? { model: one.model } : {}),
     ...(one.effort !== undefined ? { effort: one.effort } : {}),
   })
+  await finished($, id, status)
 }
 
 async function anyWorking($: StateDollar): Promise<boolean> {
@@ -601,7 +623,7 @@ async function terminatePartner($: StateDollar, spec: PartnerSpec, remove: boole
   return remove ? list.filter(one => one.partner === spec.id).length : active.length
 }
 
-async function fireCommand($: AgentDollar, locale: Locale, verb: string, words: readonly string[]): Promise<Reply> {
+async function fireCommand($: AgentDollar & TowerDollar, locale: Locale, verb: string, words: readonly string[]): Promise<Reply> {
   const s = stringsOf(locale)
   const confirmed = words.some(word => CONFIRM_WORDS.has(word.toLowerCase()))
   const target = words.filter(word => !CONFIRM_WORDS.has(word.toLowerCase())).join(' ')
@@ -623,6 +645,7 @@ async function fireCommand($: AgentDollar, locale: Locale, verb: string, words: 
     const regular = members.filter(one => !isIntern(one)).length
     return { text: s.fireConfirm(target, regular, working, `/chairman ${verb} ${target} ${s.confirmWord}`), isTextDisplayOnly: true }
   }
+  await farewell($, members)
   const { stopped, pending } = await dismiss($, members)
   await update(
     $,
@@ -641,7 +664,7 @@ async function fireCommand($: AgentDollar, locale: Locale, verb: string, words: 
   }
 }
 
-async function disbandCommand($: AgentDollar, locale: Locale, verb: string, words: readonly string[]): Promise<Reply> {
+async function disbandCommand($: AgentDollar & TowerDollar, locale: Locale, verb: string, words: readonly string[]): Promise<Reply> {
   const s = stringsOf(locale)
   const confirmed = words.some(word => CONFIRM_WORDS.has(word.toLowerCase()))
   const target = words.filter(word => !CONFIRM_WORDS.has(word.toLowerCase())).join(' ')
@@ -670,6 +693,7 @@ async function disbandCommand($: AgentDollar, locale: Locale, verb: string, word
       isTextDisplayOnly: true,
     }
   }
+  await farewell($, members)
   const { stopped, pending } = await dismiss($, members)
   await update($, hired, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
   await update($, fired, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
@@ -771,9 +795,322 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
   await ensureBlink($)
 }
 
+type TowerDollar = ClockDollar & LocaleDollar & Pick<CoreEngineInterface, 'session'>
+
+async function nowOf($: Pick<CoreEngineInterface, 'clock'>): Promise<number | undefined> {
+  try {
+    return await $.clock.now()
+  } catch {
+    return undefined
+  }
+}
+
+async function logWork($: StateDollar, id: string, change: (entry: WorkEntry) => WorkEntry): Promise<void> {
+  await update($, workLog, log => ({ ...log, [id]: change(log[id] ?? {}) }))
+}
+
+async function clockIn($: ClockDollar, id: string): Promise<void> {
+  const now = await nowOf($)
+  await logWork($, id, () => (now !== undefined ? { start: now, actions: [] } : { actions: [] }))
+}
+
+function riderOf(one: ChairmanEmployee, mood: Mood): Rider {
+  return { id: one.id, name: one.name ?? '', rank: one.rank, mood, path: one.department, ...(one.titleKey !== undefined ? { titleKey: one.titleKey } : {}) }
+}
+
+async function animates($: Pick<CoreEngineInterface, 'session'>): Promise<boolean> {
+  if (!liftReady || motionOff) return false
+  try {
+    if ((await $.session.info()).isScreenReader === true) return false
+  } catch {}
+  return true
+}
+
+async function liftPlan($: StateDollar & LocaleDollar, state: Lift) {
+  const locale = await localeOf($)
+  return planOf(await officeOf($, locale), hiddenOf(new Set(await read($, offDuty)), state), locale)
+}
+
+function stopLift(): void {
+  liftTimer?.cancel()
+  liftTimer = undefined
+}
+
+async function stepLift($: TowerDollar): Promise<void> {
+  try {
+    const state = await read($, lift)
+    if (!isBusy(state)) return stopLift()
+    const trip = state.trip
+    const starts = trip === undefined || state.tick + 1 - trip.start >= stepsOf(trip).length
+    const plan = starts && state.queue.length > 0 ? await liftPlan($, state) : undefined
+    const next = advance(state, plan?.top ?? trip?.top ?? 1, rider => (plan === undefined ? 0 : floorOfMember(plan, rider.id, rider.path)))
+    await update($, lift, () => next)
+    if (!isBusy(next)) stopLift()
+  } catch {
+    stopLift()
+  }
+}
+
+function startLift($: TowerDollar): void {
+  if (liftTimer !== undefined) return
+  try {
+    liftTimer = $.clock.every(TICK_MS, () => void stepLift($))
+  } catch {
+    liftTimer = undefined
+    liftReady = false
+  }
+}
+
+async function ride($: TowerDollar, kind: RideKind, rider: Rider): Promise<void> {
+  if (!(await animates($))) return
+  const state = await read($, lift)
+  const next = enqueue(state, { kind, rider })
+  if (next === undefined || next === state) return
+  await update($, lift, () => next)
+  startLift($)
+}
+
+function linger($: TowerDollar, id: string): void {
+  lingers.get(id)?.cancel()
+  try {
+    lingers.set(
+      id,
+      $.clock.after(LINGER_MS, () => {
+        lingers.delete(id)
+        void clockOut($, 'timer')
+      }),
+    )
+  } catch {}
+}
+
+async function finished($: TowerDollar, id: string, status: 'done' | 'failed'): Promise<void> {
+  try {
+    const now = await nowOf($)
+    await logWork($, id, entry => ({ ...entry, ...(now !== undefined ? { end: now } : {}) }))
+    const one = (await read($, staff)).find(member => member.id === id)
+    if (one === undefined) return
+    await ride($, 'report', riderOf(one, status === 'failed' ? 'fail' : 'rep'))
+    if (status === 'done') linger($, id)
+  } catch {}
+}
+
+async function approvalBlockers($: StateDollar): Promise<Set<string>> {
+  void $
+  return new Set()
+}
+
+async function approvalDesk($: StateDollar, locale: Locale): Promise<{ rows: Seg[][]; summary?: string }> {
+  void $
+  void locale
+  return { rows: [] }
+}
+
+async function clockOut($: TowerDollar, trigger: ShiftTrigger): Promise<void> {
+  try {
+    if (!(await read($, isOn))) return
+    const list = await read($, staff)
+    const state = await read($, lift)
+    const busy = new Set([...state.queue, ...(state.trip !== undefined ? [state.trip.ride] : [])].filter(one => one.kind === 'report').map(one => one.rider.id))
+    const log = await read($, workLog)
+    const doneAt: Record<string, number> = {}
+    for (const [id, entry] of Object.entries(log)) if (entry.end !== undefined) doneAt[id] = entry.end
+    const fallback = await fallbackModel($)
+    const positions = positionsOf({ staff: list, hired: await read($, hired), fired: await read($, fired), interns: await read($, interns), ...(fallback !== undefined ? { mainModel: fallback } : {}) })
+    const ids = leavers({
+      staff: list,
+      off: new Set(await read($, offDuty)),
+      positions,
+      doneAt,
+      now: (await nowOf($)) ?? 0,
+      trigger,
+      busy,
+      blocked: await approvalBlockers($),
+    })
+    if (ids.length === 0) return
+    await update($, offDuty, now => [...new Set([...now, ...ids])], { lasts: 'transcript' })
+    for (const id of ids) {
+      lingers.get(id)?.cancel()
+      lingers.delete(id)
+      const one = list.find(member => member.id === id)
+      if (one !== undefined) await ride($, 'out', riderOf(one, one.status === 'failed' ? 'fail' : 'done'))
+    }
+  } catch {}
+}
+
+async function backToWork($: TowerDollar, id: string): Promise<void> {
+  try {
+    lingers.get(id)?.cancel()
+    lingers.delete(id)
+    const now = await nowOf($)
+    await logWork($, id, ({ end: _end, ...entry }) => ({ ...entry, ...(now !== undefined ? { start: now } : {}) }))
+    const state = await read($, lift)
+    const pulled = withdraw(state, id, ['out', 'report'])
+    if (pulled.removed.length > 0) await update($, lift, () => pulled.lift)
+    if (!(await read($, offDuty)).includes(id)) return
+    await update($, offDuty, list => list.filter(one => one !== id), { lasts: 'transcript' })
+    if (pulled.removed.includes('out')) return
+    const one = (await read($, staff)).find(member => member.id === id)
+    if (one !== undefined) await ride($, 'in', riderOf(one, 'work'))
+  } catch {}
+}
+
+async function farewell($: TowerDollar, members: readonly ChairmanEmployee[]): Promise<void> {
+  try {
+    const off = new Set(await read($, offDuty))
+    const ids = new Set(members.map(one => one.id))
+    let state = await read($, lift)
+    for (const id of ids) state = withdraw(state, id, ['report', 'in', 'out']).lift
+    const settled = state
+    await update($, lift, () => settled)
+    if ([...ids].some(id => off.has(id))) await update($, offDuty, list => list.filter(id => !ids.has(id)), { lasts: 'transcript' })
+    for (const one of members) {
+      lingers.get(one.id)?.cancel()
+      lingers.delete(one.id)
+      if (isIntern(one) || off.has(one.id) || one.demo === true) continue
+      await ride($, 'fired', riderOf(one, one.status === 'failed' ? 'fail' : one.status === 'working' ? 'work' : 'done'))
+    }
+  } catch {}
+}
+
+const ACTION_KEYS = ['file_path', 'command', 'pattern', 'url', 'query', 'description', 'path', 'notebook_path', 'skill', 'prompt'] as const
+const MAX_ACTIONS = 8
+
+function actionWhat(e: unknown): string {
+  const input = e as Record<string, unknown>
+  for (const key of ACTION_KEYS) {
+    const value = input[key]
+    if (typeof value === 'string' && value.trim() !== '') return (value.trim().split('\n')[0] ?? '').slice(0, 80)
+  }
+  return ''
+}
+
+function outcomeOf(ran: { deny?: unknown; isError?: boolean }): WorkAction['outcome'] {
+  if (ran.deny !== undefined) return 'denied'
+  return ran.isError === true ? 'error' : 'ok'
+}
+
+async function noteAction($: StateDollar, id: string, action: WorkAction): Promise<void> {
+  await logWork($, id, entry => ({
+    ...entry,
+    actions: [...(entry.actions ?? []).filter(one => !(one.at === action.at && one.tool === action.tool && one.outcome === 'running')), action].slice(-MAX_ACTIONS),
+  }))
+}
+
+function summaryLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map(line => line.replace(/^[#>*\-\s]+/, '').trim())
+    .filter(line => line !== '')
+    .slice(0, 3)
+}
+
+function resultText(result: unknown): string {
+  if (typeof result === 'string') return result
+  if (result !== null && typeof result === 'object') {
+    const content = (result as { content?: unknown }).content
+    if (Array.isArray(content)) {
+      return content
+        .map(part => (part !== null && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
+        .join('\n')
+    }
+  }
+  return ''
+}
+
+async function noteSummary($: StateDollar, match: (one: ChairmanEmployee) => boolean, text: string): Promise<void> {
+  const lines = summaryLines(text)
+  if (lines.length === 0) return
+  const one = (await read($, staff)).find(match)
+  if (one === undefined || isIntern(one)) return
+  await logWork($, one.id, entry => ({ ...entry, summary: lines }))
+}
+
+async function trackAction<R extends { deny?: unknown; isError?: boolean }>($: StateDollar & Pick<CoreEngineInterface, 'clock'>, agentId: string, tool: string, what: string, run: () => Promise<R>): Promise<R> {
+  let id: string | undefined
+  let at = 0
+  try {
+    if (await read($, isOn)) {
+      const member = (await read($, staff)).find(one => one.agentId === agentId && !isIntern(one))
+      if (member !== undefined) {
+        id = member.id
+        at = (await nowOf($)) ?? 0
+        await noteAction($, id, { at, tool, what, outcome: 'running' })
+      }
+    }
+  } catch {}
+  const ran = await run()
+  if (id !== undefined) {
+    try {
+      await noteAction($, id, { at, tool, what, outcome: outcomeOf(ran) })
+    } catch {}
+  }
+  return ran
+}
+
+async function setView($: StateDollar, change: (view: ChairmanPaneView) => ChairmanPaneView): Promise<void> {
+  await update($, paneView, change)
+}
+
+async function pressed($: StateDollar & Pick<CoreEngineInterface, 'ui' | 'agent'>, key: string): Promise<void> {
+  try {
+    if (key.startsWith('room:')) return await setView($, view => ({ ...(view.open !== undefined ? { open: view.open } : {}), team: key.slice(5) }))
+    if (key.startsWith('member:')) return await setView($, view => ({ ...view, member: key.slice(7) }))
+    if (key.startsWith('floor:')) {
+      const keys = key.slice(6).split(',')
+      return await setView($, view => {
+        const open = new Set(view.open ?? [])
+        const isOpen = keys.every(one => open.has(one))
+        for (const one of keys) {
+          if (isOpen) open.delete(one)
+          else open.add(one)
+        }
+        return { ...view, open: [...open] }
+      })
+    }
+    if (key === 'back') {
+      return await setView($, view => {
+        const open = view.open !== undefined ? { open: view.open } : {}
+        if (view.member !== undefined) return { ...open, ...(view.team !== undefined ? { team: view.team } : {}) }
+        return open
+      })
+    }
+    const view = await read($, paneView)
+    const one = (await read($, staff)).find(member => member.id === view.member)
+    if (one?.agentId === undefined) return
+    if (key === 'log') await $.ui.view({ agentId: one.agentId })
+    if (key === 'stop' && one.status === 'working') await $.agent.call({ tool: 'TaskStop', input: { task_id: one.agentId } })
+  } catch {}
+}
+
+function towerElapsed(log: Readonly<Record<string, WorkEntry>>, locale: Locale): (one: ChairmanEmployee) => string {
+  const t = towerText(locale)
+  return one => {
+    const entry = log[one.id]
+    if (entry?.start === undefined || entry.end === undefined) return ''
+    return t.minutes(Math.max(0, Math.floor((entry.end - entry.start) / 60000)))
+  }
+}
+
+function centered(rows: readonly TowerRow[], width: number): TowerRow[] {
+  const widest = rows.reduce((max, row) => Math.max(max, displayWidth(row.text)), 0)
+  const offset = Math.max(0, Math.floor((width - widest) / 2))
+  if (offset === 0) return [...rows]
+  const pad = ' '.repeat(offset)
+  return rows.map(row => ({ ...row, text: pad + row.text, segments: [{ text: pad }, ...row.segments] }))
+}
+
+function stripPress(rows: readonly TowerRow[]): TowerRow[] {
+  return rows.map(row => ({ ...row, segments: row.segments.map(({ press: _press, ...segment }) => segment) }))
+}
+
 export const register: Register = (on, options) => {
   blinker?.cancel()
   blinker = undefined
+  stopLift()
+  for (const timer of lingers.values()) timer.cancel()
+  lingers.clear()
+  liftReady = true
+  avatarKit = kitOf(options.avatar)
   chosenLanguage = options.language ?? OPTION_DEFAULT_LOCALE
   cycleArmed = false
   maxCycles = cyclesOf(options.autoMaxCycles)
@@ -833,6 +1170,9 @@ export const register: Register = (on, options) => {
       })
     } catch {}
     await update($, folder, () => e.cwd)
+    try {
+      motionOff = (await $.settings.read({ key: 'prefersReducedMotion' })) === true
+    } catch {}
     try {
       await carryOver($, locale)
       await carryOverEngagements($)
@@ -961,6 +1301,7 @@ export const register: Register = (on, options) => {
         if (e.command === undefined && e.isMeta !== true && (await read($, reports)).length > 0) {
           await update($, reports, () => [], { lasts: 'transcript' })
         }
+        if (e.command === undefined && e.isMeta !== true) await clockOut($, 'prompt')
       } catch {}
       if (e.command !== undefined || e.isMeta === true || !(await read($, isOn))) return next(e)
       const locale = await refresh($)
@@ -979,7 +1320,8 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', async ($, e, next) => {
-    if (e.agentId !== undefined || next.origin.plugin !== 'engine') return next(e)
+    if (e.agentId !== undefined) return trackAction($, e.agentId, String(e.tool), actionWhat(e), () => next(e))
+    if (next.origin.plugin !== 'engine') return next(e)
     if (ALLOWED_TOOLS.has(String(e.tool))) return next(e)
     if (!(await read($, isOn))) return next(e)
     return { deny: stringsOf(await localeOf($)).denyReason }
@@ -1038,6 +1380,7 @@ export const register: Register = (on, options) => {
         if (asIntern) await update($, interns, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
         else await update($, hired, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
         isHire = true
+        await clockIn($, id)
         if (staffKeyOfPlace(place) === 'audit') await clearReviews($, description)
         await ensureBlink($)
       }
@@ -1058,6 +1401,7 @@ export const register: Register = (on, options) => {
         { lasts: 'transcript' },
       )
       if (status !== 'working') {
+        if (status === 'done') await noteSummary($, one => one.id === id, resultText(ran.result))
         if (member !== undefined && isIntern(member)) lingerIntern($, id)
         else await addReport($, id, status)
       }
@@ -1081,6 +1425,7 @@ export const register: Register = (on, options) => {
           { lasts: 'transcript' },
         )
         await update($, reports, list => list.filter(one => one.id !== member.id), { lasts: 'transcript' })
+        await backToWork($, member.id)
         await ensureBlink($)
       }
     } catch {}
@@ -1248,6 +1593,7 @@ export const register: Register = (on, options) => {
         await update($, staff, list => list.filter(one => one.id !== member.id), { lasts: 'transcript' })
       } else if (member !== undefined) {
         const status = e.status === 'completed' ? 'done' : 'failed'
+        await noteSummary($, one => one.agentId === e.agentId, e.text)
         await update($, staff, list => setStatus(list, one => one.agentId === e.agentId, status), { lasts: 'transcript' })
         if (isIntern(member)) lingerIntern($, member.id)
         else if (e.parentAgentId === undefined) await addReport($, member.id, status)
@@ -1257,24 +1603,123 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const locale = await localeOf($)
     const s = stringsOf(locale)
+    const t = towerText(locale)
     const office = await officeOf($, locale)
     const phase = await read($, blink)
     const width = Math.max(20, e.props.bodyColumns)
     const room = Math.max(1, e.props.scroll.bodyRows - (office.isOn ? 0 : 1))
-    const rows = renderPaneRows(office, width, locale, { rows: room })
+    const off = new Set(await read($, offDuty))
+    const view = await read($, paneView)
+    const log = await read($, workLog)
+    const now = await nowOf($)
+    const terminal = e.surface === 'terminal'
+    const desk = await approvalDesk($, locale)
+    const tower = renderTower({
+      office,
+      locale,
+      kit: avatarKit,
+      width,
+      rows: room,
+      off,
+      lift: await read($, lift),
+      animate: await animates($),
+      expanded: new Set(view.open ?? []),
+      elapsed: towerElapsed(log, locale),
+      desk: desk.rows,
+      ...(desk.summary !== undefined ? { deskSummary: desk.summary } : {}),
+    })
+    const drillInput = { office, locale, kit: avatarKit, width, plan: planOf(office, off, locale), off, log, ...(now !== undefined ? { now } : {}) }
+    const drill: Drill | undefined =
+      view.member !== undefined ? memberView(drillInput, view.member) : view.team !== undefined ? teamView(drillInput, view.team) : undefined
+    const segText = (segment: Seg, k: number) => (
+      <Text key={`s${k}`} {...textProps(segment, phase)}>
+        {segment.text}
+      </Text>
+    )
+    const line = (row: TowerRow, i: number) => {
+      if (!row.segments.some(segment => segment.press !== undefined)) {
+        return (
+          <Text key={`r${i}`} wrap="truncate-end">
+            {row.text === '' ? ' ' : row.segments.map(segText)}
+          </Text>
+        )
+      }
+      const parts: { press?: string; segments: Seg[] }[] = []
+      for (const segment of row.segments) {
+        const last = parts[parts.length - 1]
+        if (last !== undefined && last.press === segment.press) last.segments.push(segment)
+        else parts.push({ ...(segment.press !== undefined ? { press: segment.press } : {}), segments: [segment] })
+      }
+      return (
+        <Box key={`r${i}`} flexDirection="row">
+          {parts.map((part, k) => {
+            const press = part.press
+            if (press === undefined) return <Text key={`p${k}`}>{part.segments.map(segText)}</Text>
+            return (
+              <Button key={press} plain onPress={() => pressed($, press)}>
+                {part.segments.map(segText)}
+              </Button>
+            )
+          })}
+        </Box>
+      )
+    }
+    const body = drill === undefined ? centered(terminal ? tower.rows : stripPress(tower.rows), width) : drill.rows
     return (
       <Box flexDirection="column">
         {!office.isOn && <Text dimColor>{s.paneOffHint}</Text>}
-        <Box flexDirection="column" overflowX="scroll">
-          {rows.map(row => (
-            <Text wrap="truncate-end">
-              {row.text === '' ? ' ' : row.segments.map(segment => <Text {...textProps(segment, phase)}>{segment.text}</Text>)}
-            </Text>
-          ))}
+        {drill !== undefined && (
+          <Box flexDirection="row">
+            <Text wrap="truncate-end">{drill.crumbs.map(segText)}</Text>
+            <Text>{'  '}</Text>
+            <Button key="back" hotkey="b" onPress={() => pressed($, 'back')}>
+              {t.back}
+            </Button>
+          </Box>
+        )}
+        <Box key="tower" flexDirection="column" overflowX="scroll">
+          {body.map(line)}
         </Box>
+        {drill === undefined && !terminal && tower.targets.length > 0 && (
+          <Box flexDirection="row" flexWrap="wrap" gap={1}>
+            {tower.targets.map(target => (
+              <Button key={target.key} onPress={() => pressed($, target.key)}>
+                {target.label}
+              </Button>
+            ))}
+          </Box>
+        )}
+        {drill !== undefined && drill.members.length > 0 && (
+          <Box flexDirection="row" flexWrap="wrap" gap={2}>
+            {drill.members.map(member => (
+              <Button key={member.key} plain {...(member.hotkey !== undefined ? { hotkey: member.hotkey } : {})} onPress={() => pressed($, member.key)}>
+                {member.label}
+              </Button>
+            ))}
+          </Box>
+        )}
+        {drill !== undefined && view.member !== undefined && (
+          <Box flexDirection="row" gap={3}>
+            {drill.agentId !== undefined ? (
+              <Button key="log" onPress={() => pressed($, 'log')}>
+                {t.fullLog}
+              </Button>
+            ) : (
+              <Text dimColor>{`[ ${t.fullLog} ]`}</Text>
+            )}
+            {drill.working === true && drill.agentId !== undefined ? (
+              <Button key="stop" onPress={() => pressed($, 'stop')}>
+                {t.stop}
+              </Button>
+            ) : (
+              <Text dimColor>{`[ ${t.stop} ]`}</Text>
+            )}
+          </Box>
+        )}
+        {drill !== undefined && <Text dimColor>{`   ${view.member !== undefined ? t.helpMember : t.helpTeam}`}</Text>}
       </Box>
     )
   })

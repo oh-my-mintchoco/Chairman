@@ -143,6 +143,33 @@ The office is a company. Before anything else it is named after your project fol
 - **Big pane.** Turning the mode on opens the org chart pane and asks for a large, full placement. The host decides the final size, so it may come out smaller. On resume, the pane reopens by itself only in the fullscreen layout.
 - **Status line.** `👔 Chairman mode` in the status line, and `👔 CHAIRMAN · 4 working · 3 departments · 🤖 Auto` above the prompt.
 
+## The office building
+
+The office pane draws the company as a building cross-section. The 1F lobby at the bottom holds the 📨 mailbox where delivered reports pile up, and the 👑 CEO office sits on the top floor. Each division gets its own floors in between, two rooms per floor, with extra floors when rooms overflow. Staff units sit just below the CEO office, affiliates get a group of floors marked with a `🏢 affiliate` band, and partner companies work in an annex next to the building.
+
+- **Avatars.** Employees are two-row figures drawn after Clawd. Eyes and color show the state (working in Claude orange, done dimmed, failed in red). The accessory in the middle of the legs row shows the rank tier (Manager `·`, Senior Manager and Director `╤`, executives `╦`), and the CEO wears 👑. Interns use a one-row figure, and partners have a square `[o_o]` head instead of Clawd.
+- **Elevator.** A reporting employee rides the elevator from their floor up to the CEO office and hands over the report. When several report at once they queue, and the roof cell shows the waiting count as `+n`.
+- **Leaving and arriving.** A finished employee leaves work at your next prompt or 10 minutes after finishing, whichever comes first: down the elevator and out the front door. Failed employees leave only at your next prompt, and position holders such as team leads leave last, after everyone in their unit. The room keeps an `off n` counter. Re-engaging an employee brings them back, and a fired employee leaves carrying a 📦.
+- **Folding.** When the building is taller than the pane, quiet floors fold first into one `▸` row, and floors with work or reports stay open. Press a folded floor to open it.
+- **Small panes.** In narrow or short panes, with a screen reader, or with reduced motion, the pane skips the animation and shows 📨 marks and counters instead.
+
+### Team and employee views
+
+Press a room name to open its team view: a large card per employee (state, elapsed time, task, last action) and the latest reports. Press `1`-`9` to open an employee view with recent actions, the report summary, and `[Full log]` and `[Stop]` (only while working) buttons. A `🏢 Company › Division › Team › Employee` path sits at the top.
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓` / `Tab` | Move between pressable places |
+| `Enter` | Open a room, unfold a floor, press a button |
+| `1`-`9` | Open that employee from the team view |
+| `b` or `[← Back]` | Go back one level |
+
+`Esc` closes the pane itself, so it is not used for going back.
+
+### Avatar setting
+
+Pick the figures with the `avatar` plugin option in `/config`. The default is `clawd` (Clawd-style figures); `face` uses a text emoticon set such as `(o_o)`. Both sets take the same cells, so the layout does not change.
+
 ## Commands
 
 | Command | What it does |
@@ -227,6 +254,10 @@ In the desktop app: **+** next to the prompt box → **Plugins** → **Add marke
 - While the mode is on, the main session's work tools (editing, shell, reading and searching code, web) are refused with "The Chairman does not do the work directly". Delegation and coordination tools still work, and employees' tool calls are never blocked.
 - Your own model and effort rules (CLAUDE.md, settings, explicit instructions) override the rank and years tables. The Chairman never hires a model or effort those rules forbid.
 - Subagents started while the mode is off are not recorded. The on/off state and the office survive mod reloads and session resumes.
+
+## Notice
+
+Unofficial plugin, not affiliated with Anthropic; Clawd is Anthropic's character.
 
 ## License
 
