@@ -114,7 +114,7 @@ const isOn = atom({ plugin: 'chairman', key: 'isOn' } as const, false)
 const autoOn = atom({ plugin: 'chairman', key: 'autoOn' } as const, true)
 const autoCycles = atom({ plugin: 'chairman', key: 'autoCycles' } as const, 0)
 const docksPane = atom({ plugin: 'chairman', key: 'docksPane' } as const, false)
-const blink = atom({ plugin: 'chairman', key: 'blink' } as const, true)
+const beat = atom({ plugin: 'chairman', key: 'beat' } as const, 0)
 const installedPartners = atom({ plugin: 'chairman', key: 'installedPartners' } as const, [] as string[])
 const staff = atom({ plugin: 'chairman', key: 'staff' } as const, [] as ChairmanEmployee[], {
   shape: 'staff-2',
@@ -552,13 +552,13 @@ async function anyWorking($: StateDollar): Promise<boolean> {
 async function stopBlink($: StateDollar): Promise<void> {
   blinker?.cancel()
   blinker = undefined
-  if (!(await read($, blink))) await update($, blink, () => true)
+  if ((await read($, beat)) !== 0) await update($, beat, () => 0)
 }
 
 async function tick($: ClockDollar): Promise<void> {
   try {
     if (!(await anyWorking($))) return await stopBlink($)
-    await update($, blink, phase => !phase)
+    await update($, beat, n => n + 1)
   } catch {}
 }
 
@@ -2201,17 +2201,30 @@ export const register: Register = (on, options) => {
     const s = stringsOf(locale)
     const t = towerText(locale)
     const office = await officeOf($, locale)
-    const phase = await read($, blink)
+    const beats = await read($, beat)
+    const phase = beats % 2 === 0
     const width = Math.max(20, e.props.bodyColumns)
     const room = Math.max(1, e.props.scroll.bodyRows - (office.isOn ? 0 : 1))
     const off = new Set(await read($, offDuty))
     const view = await read($, paneView)
     const log = await read($, workLog)
     const terminal = e.surface === 'terminal'
+    const motion = await animates($)
+    const frame = motion ? beats : undefined
     let drill: Drill | undefined
     if (view.member !== undefined || view.team !== undefined) {
       const now = await nowOf($)
-      const drillInput = { office, locale, kit: avatarKit, width, plan: planOf(office, off, locale), off, log: drillLog(log, await read($, workActions)), ...(now !== undefined ? { now } : {}) }
+      const drillInput = {
+        office,
+        locale,
+        kit: avatarKit,
+        width,
+        plan: planOf(office, off, locale),
+        off,
+        log: drillLog(log, await read($, workActions)),
+        ...(now !== undefined ? { now } : {}),
+        ...(frame !== undefined ? { beat: frame } : {}),
+      }
       drill = view.member !== undefined ? memberView(drillInput, view.member) : view.team !== undefined ? teamView(drillInput, view.team) : undefined
     }
     const desk = drill === undefined ? await approvalDesk($, locale) : { rows: [] }
@@ -2225,7 +2238,8 @@ export const register: Register = (on, options) => {
             rows: room,
             off,
             lift: await read($, lift),
-            animate: await animates($),
+            animate: motion,
+            ...(frame !== undefined ? { beat: frame } : {}),
             expanded: new Set(view.open ?? []),
             elapsed: towerElapsed(log, locale),
             desk: desk.rows,

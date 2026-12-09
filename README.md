@@ -177,11 +177,12 @@ The office is a company. Before anything else it is named after your project fol
 
 The office pane draws the company as a building cross-section. The 1F lobby at the bottom holds the 📨 mailbox where delivered reports pile up, and the 👑 CEO office sits on the top floor. Each division gets its own floors in between, two rooms per floor, with extra floors when rooms overflow. Staff units sit just below the CEO office, affiliates get a group of floors marked with a `🏢 affiliate` band, and partner companies work in an annex next to the building.
 
-- **Avatars.** Employees are two-row figures drawn after Clawd. Eyes and color show the state (working in Claude orange, done dimmed, failed in red). The accessory in the middle of the legs row shows the rank tier (Manager `·`, Senior Manager and Director `╤`, executives `╦`), and the CEO wears 👑. Interns use a one-row figure, and partners have a square `[o_o]` head instead of Clawd.
+- **Avatars.** Employees are small 7-column, two-row half-block creatures in the Clawd spirit (an orange body, tall eyes, short arms and four legs). Eyes, arms and color show the state (working in Claude orange, done with closed eyes and dimmed, reporting with both arms up, failed in red with drooping arms). The accessory in the middle of the legs row shows the rank tier (Manager `▾`, Senior Manager and Director `╤`, executives and the CEO `╦`); lower ranks have none. Interns use a 5-column one-row figure, and partners have a square `[o_o]` head instead of Clawd.
+- **Working animation.** A working employee types: the arms move in a 4-frame loop, one frame per 600 ms tick, and interns swap legs. It runs in the office pane only, and only while someone is working. Done, failed and reporting figures stay still. With reduced motion or a screen reader the figures freeze on the first frame.
 - **Elevator.** A reporting employee rides the elevator from their floor up to the CEO office and hands over the report. When several report at once they queue, and the roof cell shows the waiting count as `+n`.
 - **Leaving and arriving.** A finished employee leaves work at your next prompt or 10 minutes after finishing, whichever comes first: down the elevator and out the front door. Failed employees leave only at your next prompt, and position holders such as team leads leave last, after everyone in their unit. The room keeps an `off n` counter. Re-engaging an employee brings them back, and a fired employee leaves carrying a 📦.
 - **Folding.** When the building is taller than the pane, quiet floors fold first into one `▸` row, and floors with work or reports stay open. Press a folded floor to open it. If it still does not fit, the middle floors scroll: `▸ 3 more floors above` and `▸ 2 more floors below` rows sit at the ends (press them to scroll), and the floor the elevator is on stays in view.
-- **Small panes.** In narrow or short panes, with a screen reader, or with reduced motion, the pane skips the animation and shows 📨 marks and counters instead.
+- **Small panes.** In narrow or short panes, with a screen reader, or with reduced motion, the pane shows 📨 marks and counters instead of the full building, and the working animation stays frozen with reduced motion or a screen reader.
 
 ### Team and employee views
 
@@ -291,6 +292,12 @@ Set these in `/config`, under the plugin's options.
 - A three-part prefix `[A/B/C]` now means division/office/team. In 0.2 the third part was folded into the team name.
 - New: affiliates, offices, staff functions, the Procurement rule for partners, Audit review of partner output, approvals, caps and the risky-command gate.
 - The office pane is now a building cross-section (elevator reports, leaving and arriving, team and employee views). The default avatar is Clawd; change it with `avatar`.
+
+## Changes in 0.4.0
+
+- Redesigned avatars: small 7-column, two-row half-block creatures in the Clawd spirit. Arms and eyes show the state, and the accessory shows the rank tier.
+- New working animation: working employees type in a 4-frame loop in the office pane. It freezes with reduced motion or a screen reader.
+- The building pane layout was reworked.
 
 ## Install
 

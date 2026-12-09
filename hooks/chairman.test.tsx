@@ -3,6 +3,7 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 import { REPORT_FORMAT, STRINGS } from './i18n'
+import { bigFigure, frameOf } from './avatar'
 
 type EngineOptions = {
   result?: unknown
@@ -453,6 +454,45 @@ test('the working marker blinks while someone works and stops after', KO, async 
   await clock.advance(1800)
   expect((await ui.findAll({ type: 'Text' })).map(found => `${found.text}:${String(found.props.dimColor)}`).join('|')).toBe(settled)
   expect(await marker()).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the working pose advances one frame per 600 ms tick and restarts at frame 0 after everyone stops', KO, async ($, on) => {
+  const clock = engine(on, { result: { status: 'async_launched', agentId: 'bg-3' } })
+  await start($)
+  await turnOn($)
+  await hire($, '[개발팀] 긴 작업', 'sonnet', 'low')
+  const ui = await mountPane($, 100, 40)
+  await ui.press({ key: 'room:division:개발팀#1' })
+  const arms = bigFigure('work', undefined, 'clawd', 0)[1][0].slice(1, -1)
+  const poses = ['mid', 'left', 'mid', 'right'] as const
+  const pose = async (): Promise<string> => {
+    const rows = (await paneRows(ui)).join('\n')
+    const found = poses.find((_, frame) => rows.includes(bigFigure('work', undefined, 'clawd', frame)[1][0]))
+    expect(rows).toContain(arms)
+    return found ?? '-'
+  }
+  const dim = async (): Promise<boolean> => (await ui.findAll({ type: 'Text' })).find(found => found.text === '●')?.props.dimColor === true
+  const seen: string[] = []
+  const phases: boolean[] = []
+  for (let i = 0; i < 5; i++) {
+    seen.push(await pose())
+    phases.push(await dim())
+    await clock.advance(600)
+  }
+  expect(seen).toEqual(['mid', 'left', 'mid', 'right', 'mid'])
+  expect(phases).toEqual([false, true, false, true, false])
+  expect(Array.from({ length: 5 }, (_, i) => frameOf(i))).toEqual([0, 1, 2, 3, 0])
+  await report($, 'bg-3')
+  await clock.advance(600)
+  const settled = (await paneRows(ui)).join('\n')
+  await clock.advance(1800)
+  expect((await paneRows(ui)).join('\n')).toBe(settled)
+  await hire($, '[개발팀] 다음 작업', 'sonnet', 'low', { tool_use_id: 'next' })
+  expect(await pose()).toBe('mid')
+  expect(await dim()).toBe(false)
+  await clock.advance(600)
+  expect(await pose()).toBe('left')
   await ui.unmount()
 })
 
@@ -1663,8 +1703,8 @@ test('a staff head shows the staff unit position, in the chart and in its paragr
   expect(prompts.A1?.startsWith('x\n\n당신은 감사실의 실장입니다')).toBe(true)
   const ui = await mountPane($, 200, 60)
   const rows = (await paneRows(ui)).join('\n')
-  expect(rows).toMatch(/🧾 채용팀[^\n]*\n.*\n.*\S+ 상무 · 팀장/)
-  expect(rows).toMatch(/🛂 감사실[^\n]*\n.*\n.*\S+ 상무 · 실장/)
+  expect(rows).toMatch(/🧾 채용팀[^\n]*\n.*\S+ 상무 · 팀장/)
+  expect(rows).toMatch(/🛂 감사실[^\n]*\n.*\S+ 상무 · 실장/)
   expect(rows).not.toContain('본부장')
   await ui.unmount()
 })
@@ -1725,9 +1765,10 @@ async function liftFloors(clock: { advance: (ms: number) => Promise<unknown> }, 
   for (let at = 0; at < ms; at += 60) {
     await clock.advance(60)
     const rows = await paneRows(ui)
-    const floor = /═\[(\d+)F\]/.exec(rows[1] ?? '')?.[1] ?? '-'
+    const top = rows.findIndex(row => /┬─\[\d+F\]/.test(row))
+    const floor = /┬─\[(\d+)F\]/.exec(rows[top] ?? '')?.[1] ?? '-'
     if (floors[floors.length - 1] !== floor) floors.push(floor)
-    if (rows.slice(0, 4).some(row => row.includes('│📨▐'))) delivered = true
+    if (rows.slice(top, top + 3).some(row => row.includes('│📨▀█'))) delivered = true
   }
   return { floors, delivered }
 }

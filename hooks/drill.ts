@@ -1,5 +1,5 @@
 import type { ChairmanEmployee, ChairmanOffice, ChairmanWorkAction, ChairmanWorkEntry } from '../types'
-import { bigFigure, mini } from './avatar'
+import { bigFigure, frameOf, mini } from './avatar'
 import type { AvatarKit, Mood } from './avatar'
 import { companyTitle, displayWidth, isIntern, isOverloaded, joinPath, positionLabel, latestReports, splitPath, titleKeyOf, titleStyleOf, titleText, titleOf, truncate, truncateSegments } from './chart'
 import type { ChartStyle } from './chart'
@@ -26,6 +26,7 @@ export type DrillInput = {
   off: ReadonlySet<string>
   log: Readonly<Record<string, WorkEntry>>
   now?: number
+  beat?: number
 }
 
 const DIM: ChartStyle = { dim: true }
@@ -146,7 +147,7 @@ function overload(out: Out, one: ChairmanEmployee): Out {
 function card(one: ChairmanEmployee, n: number, inner: number, input: DrillInput, reporting: ReadonlySet<string>): Seg[][] {
   const off = input.off.has(one.id)
   const mood = moodOf(one, reporting)
-  const fig = bigFigure(mood, titleKeyOf(one), input.kit)
+  const fig = bigFigure(mood, titleKeyOf(one), input.kit, off || one.status !== 'working' ? 0 : frameOf(input.beat))
   const style = MOODS[off ? 'done' : mood]
   const key = titleKeyOf(one)
   const head = `─ [${n}] `
@@ -213,7 +214,7 @@ export function teamView(input: DrillInput, key: string): Drill | undefined {
   }
   for (const one of interns) {
     const mood: Mood = one.status === 'working' ? 'work' : one.status === 'failed' ? 'fail' : 'done'
-    rows.push(side(new Out().add('  ').add(mini(mood, input.kit).padEnd(5, ' '), MOODS[mood]).add('  ').add(`${one.name ?? ''} ${t.intern} · ${one.task}`, DIM).segs))
+    rows.push(side(new Out().add('  ').add(mini(mood, input.kit, frameOf(input.beat)), MOODS[mood]).add('  ').add(`${one.name ?? ''} ${t.intern} · ${one.task}`, DIM).segs))
   }
   if (interns.length > 0) rows.push(side([]))
   if (people.length === 0 && interns.length === 0) rows.push(side(new Out().add('  ─', DIM).segs), side([]))
@@ -251,7 +252,7 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   const off = input.off.has(id)
   const mood = moodOf(one, reporting)
   const key = titleKeyOf(one)
-  const fig = bigFigure(mood, key, input.kit)
+  const fig = bigFigure(mood, key, input.kit, one.status === 'working' && !input.off.has(one.id) ? frameOf(input.beat) : 0)
   const style = MOODS[off ? 'done' : mood]
   const width = Math.max(16, Math.min(input.width - 2, 98))
   const inner = width - 2

@@ -7,6 +7,8 @@ import { displayWidth, positionsOf } from './chart'
 import { EMPTY_LIFT, QUEUE_CAP, advance, enqueue, isBusy, stepsOf, viewOf, withdraw } from './lift'
 import type { Lift, Rider } from './lift'
 import { LINGER_MS, leavers } from './shift'
+import { BIG_WIDTH, FIGURE_WIDTH, FRAMES, MINI_WIDTH, bigFigure, ceoFigure, figure, frameOf, mini } from './avatar'
+import type { AvatarKit, Mood } from './avatar'
 import { memberView, teamView } from './drill'
 import { planOf, renderTower } from './tower'
 import type { TowerInput } from './tower'
@@ -59,9 +61,14 @@ describe('building', () => {
     expect(text).toMatch(/│ 1F │ {2}로비/)
     expect(text).toMatch(/│ 2F │ {2}💻 백엔드팀 +│ {2}💻 프론트엔드팀/)
     expect(text).toContain('─ 개발본부 ─')
-    expect(text).toContain('═[4F]══╗')
-    expect(text).toContain('▐▛█▜▌  직원1 부장')
-    expect(text).toContain('▐▚█▞▌  직원3 사원')
+    expect(text).toContain('┬─[4F]────╮')
+    expect(text).toContain('╰────┬───────┬────╯')
+    expect(text).toMatch(/╭────┬─+┴─+┴─+┬─\[4F\]/)
+    expect(text).toContain('▄█▛█▜█▄  직원1 부장')
+    expect(text).toContain(' ▛▛╤▜▜   일 1')
+    expect(text).toContain(' █▚█▞█   직원3 사원')
+    expect(text).toContain('▀▛▛▀▜▜▀  실패')
+    expect(text).not.toMatch(/─ QA팀 ─/)
     expect(text.indexOf('│ 4F │')).toBeLessThan(text.indexOf('│ 1F │'))
     expect(tower.targets.map(one => one.key)).toEqual(expect.arrayContaining(['room:division:QA팀#1']))
   })
@@ -101,7 +108,7 @@ describe('building', () => {
     const tower = draw(office, 60, 60)
     const text = tower.rows.map(row => row.text).join('\n')
     fits(tower.rows, 60, 60)
-    expect(text).toContain('═[3F]══╗')
+    expect(text).toContain('┬─[3F]────╮')
     expect(text).toMatch(/┄┄ 🤝 협력사 +\[o_o\] codex/)
     expect(tower.animated).toBe(true)
     const short = draw(LARGE, 60, 16)
@@ -120,9 +127,9 @@ describe('building', () => {
     const clawd = draw(SMALL, 100, 60)
     const face = draw(SMALL, 100, 60, { kit: 'face' })
     const text = face.rows.map(row => row.text).join('\n')
-    expect(text).toContain('(o_o)  직원1 부장')
-    expect(text).toContain('(x_x)  직원3 사원')
-    expect(text).not.toContain('▐▛█▜▌')
+    expect(text).toContain(' (o_o)   직원1 부장')
+    expect(text).toContain(' (x_x)   직원3 사원')
+    expect(text).not.toContain('▄█▛█▜█▄')
     expect(face.rows.length).toBe(clawd.rows.length)
     face.rows.forEach((row, i) => expect(displayWidth(row.text)).toBe(displayWidth(clawd.rows[i]?.text ?? '')))
   })
@@ -144,6 +151,181 @@ describe('building', () => {
     expect(text).not.toContain('직원1 ')
     expect(text).toContain('직원2 ')
     expect(planOf(office, new Set(['1']), 'ko').floors.flatMap(floor => floor.rooms).flatMap(room => room.people).map(one => one.id)).toEqual(['2'])
+  })
+})
+
+const KITS: AvatarKit[] = ['clawd', 'face']
+const MOODS: Mood[] = ['work', 'done', 'rep', 'fail']
+const KEYS = [undefined, 'associate', 'manager', 'director', 'vp'] as const
+
+describe('working animation', () => {
+  test('every frame of every sprite keeps the same display width', () => {
+    for (const kit of KITS) {
+      for (const mood of MOODS) {
+        for (let beat = -3; beat < FRAMES * 3; beat++) {
+          for (const key of KEYS) {
+            const fig = figure(mood, key, kit, beat)
+            expect(displayWidth(fig.face)).toBe(FIGURE_WIDTH)
+            expect(displayWidth(fig.legs.join(''))).toBe(FIGURE_WIDTH)
+            for (const piece of bigFigure(mood, key, kit, beat)) expect(displayWidth(piece.join(''))).toBe(BIG_WIDTH)
+          }
+          const ceo = ceoFigure(mood, kit, beat)
+          expect(displayWidth(ceo.face)).toBe(FIGURE_WIDTH)
+          expect(displayWidth(ceo.legs.join(''))).toBe(FIGURE_WIDTH)
+          expect(displayWidth(mini(mood, kit, beat))).toBe(MINI_WIDTH)
+        }
+      }
+    }
+  })
+
+  test('frame selection is deterministic per tick, cycles, and only working sprites move', () => {
+    expect(frameOf(undefined)).toBe(0)
+    expect(frameOf(Number.NaN)).toBe(0)
+    expect(Array.from({ length: FRAMES * 2 }, (_, i) => frameOf(i))).toEqual([0, 1, 2, 3, 0, 1, 2, 3])
+    expect(frameOf(-1)).toBe(FRAMES - 1)
+    expect(frameOf(12345)).toBe(frameOf(12345))
+    const poses = (mood: Mood) => new Set(Array.from({ length: FRAMES }, (_, i) => JSON.stringify(figure(mood, 'manager', 'clawd', i))))
+    expect(poses('work').size).toBeGreaterThanOrEqual(2)
+    expect(poses('done').size).toBe(1)
+    expect(poses('fail').size).toBe(1)
+    expect(poses('rep').size).toBe(1)
+  })
+
+  test('the building keeps its layout on every beat and redraws the same frame for the same beat', () => {
+    const office = officeOf([person('1', 'QA팀', 'working', '과장'), person('2', 'QA팀', 'done', '과장'), person('i', 'QA팀', 'working', '사원', { tier: 'intern' })])
+    for (const [width, rows] of [
+      [100, 60],
+      [60, 30],
+      [44, 30],
+    ] as const) {
+      const frames = Array.from({ length: FRAMES }, (_, beat) => draw(office, width, rows, { beat }).rows.map(row => row.text))
+      const first = frames[0] ?? []
+      for (const frame of frames) {
+        expect(frame.length).toBe(first.length)
+        frame.forEach((line, i) => expect(displayWidth(line)).toBe(displayWidth(first[i] ?? '')))
+        fits(frame.map(text => ({ text })), width, rows)
+      }
+      expect(new Set(frames.map(frame => frame.join('\n'))).size).toBeGreaterThan(1)
+      expect(draw(office, width, rows, { beat: 7 }).rows.map(row => row.text)).toEqual(draw(office, width, rows, { beat: 7 }).rows.map(row => row.text))
+      expect(draw(office, width, rows, { beat: 4 }).rows.map(row => row.text)).toEqual(frames[0])
+      expect(draw(office, width, rows).rows.map(row => row.text)).toEqual(frames[0])
+      const resting = frames.map(frame => frame.find(line => line.includes('직원2 과장')))
+      expect(new Set(resting).size).toBe(1)
+    }
+  })
+})
+
+describe('redesign QA fixes', () => {
+  const crowd = officeOf(
+    [
+      person('1', '개발본부/백엔드팀', 'working', '부장'),
+      person('2', '개발본부/백엔드팀', 'done'),
+      person('3', '개발본부/프론트엔드팀', 'working'),
+      person('i', '개발본부/백엔드팀', 'working', '사원', { tier: 'intern' }),
+      person('4', 'QA팀', 'failed', '사원'),
+      person('5', '리서치팀', 'done'),
+    ],
+    {
+      engagements: [{ id: 'e1', partner: 'codex', task: '리뷰', status: 'working', department: 'QA팀', seq: 1 } as never],
+      reports: [{ id: '5', name: '직원5', department: '리서치팀', task: '조사', status: 'done', seq: 1 }],
+    },
+  )
+
+  test('the chairman tally keeps every item whole at 80, 100 with or without the annex, and 120 columns', () => {
+    const many = [
+      ...Array.from({ length: 11 }, (_, i) => person(`w${i}`, `개발본부/팀${i % 3}`, 'working')),
+      ...Array.from({ length: 5 }, (_, i) => person(`d${i}`, 'QA팀', 'done')),
+      person('f', 'QA팀', 'failed', '사원'),
+      person('i', 'QA팀', 'working', '사원', { tier: 'intern' }),
+    ]
+    const reports = [{ id: 'd0', name: '직원d0', department: 'QA팀', task: '조사', status: 'done' as const, seq: 1 }]
+    const annex = { engagements: [{ id: 'e1', partner: 'codex', task: '리뷰', status: 'working', department: 'QA팀', seq: 1 } as never] }
+    const cases: [number, Partial<ChairmanOffice>][] = [
+      [80, annex],
+      [100, annex],
+      [100, {}],
+      [120, annex],
+    ]
+    for (const [width, extra] of cases) {
+      const tower = draw(officeOf(many, { reports, ...extra }), width, 200)
+      const lines = tower.rows.map(row => row.text)
+      const top = lines.findIndex(line => line.includes('👑'))
+      const ceo = lines.slice(top, top + 3).join('\n')
+      for (const item of ['근무중 11', '완료 5', '실패 1', '인턴 1', '📨 보고 1건']) expect(ceo).toContain(item)
+      expect(ceo).not.toContain('…')
+      expect(ceo).not.toMatch(/[^ ]📨 보고/)
+    }
+  })
+
+  test('a right-hand note never touches the text on its left', () => {
+    for (let width = 56; width <= 140; width++) {
+      for (const deskSummary of [undefined, '📝 결재 3 · 👥 심의 2']) {
+        const tower = draw(crowd, width, 80, deskSummary !== undefined ? { deskSummary } : {})
+        for (const row of tower.rows) {
+          expect(row.text).not.toMatch(/[^ ]📨 보고/)
+          expect(row.text).not.toMatch(/[^ ]📝 결재 3/)
+        }
+      }
+    }
+  })
+
+  function liftAt(top: number, floor: number, ride: Rider, want: (step: { door: string; rider: string; vacant: boolean }) => boolean): Lift {
+    let lift: Lift = enqueue(EMPTY_LIFT, { kind: 'report', rider: ride }) ?? EMPTY_LIFT
+    for (let i = 0; i < 200; i++) {
+      lift = advance(lift, top, () => floor)
+      const step = viewOf(lift, top).step
+      if (step !== undefined && want(step)) return lift
+    }
+    throw new Error('no such step')
+  }
+
+  test('an empty car shows its doors open while the rider walks out of the room, closed otherwise', () => {
+    const office = officeOf([person('1', 'QA팀', 'done')])
+    const top = planOf(office, new Set(), 'ko').top
+    const ride: Rider = { id: '1', name: '직원1', rank: '과장', mood: 'rep', path: 'QA팀' }
+    const open = draw(office, 100, 60, { lift: liftAt(top, 1, ride, step => step.door === 'open' && step.rider === 'room') }).rows.map(row => row.text).join('\n')
+    expect(open).toContain('│┌──   ──┐│')
+    expect(open).toContain('│└──   ──┘│')
+    const idle = draw(office, 100, 60).rows.map(row => row.text).join('\n')
+    expect(idle).toContain('│┌───────┐│')
+    expect(idle).not.toContain('──   ──')
+  })
+
+  test('a rider without a stored title wears the same rank mark in the car as in the room', () => {
+    const office = officeOf([person('1', 'QA팀', 'done'), person('2', 'QA팀', 'working', '부장')])
+    const top = planOf(office, new Set(), 'ko').top
+    const ride: Rider = { id: '1', name: '직원1', rank: '과장', mood: 'rep', path: 'QA팀' }
+    const before = draw(office, 100, 60).rows.map(row => row.text).join('\n')
+    expect(before).toContain(' ▛▛▾▜▜   ✓ 완료')
+    const riding = draw(office, 100, 60, { lift: liftAt(top, 1, ride, step => step.vacant && step.rider === 'car' && step.door === 'closed') }).rows.map(row => row.text).join('\n')
+    expect(riding).toContain('│[ ▛▛▾▜▜ ]│')
+    expect(riding).toContain('│[▀█▛█▜█▀]│')
+  })
+
+  test('every mini pose differs, reporting included, and the manager badge is a narrow, non-ambiguous mark', () => {
+    for (const kit of KITS) {
+      const working = new Set(Array.from({ length: FRAMES }, (_, i) => mini('work', kit, i)))
+      const still = (['rep', 'done', 'fail'] as const).map(mood => mini(mood, kit))
+      expect(new Set(still).size).toBe(3)
+      for (const pose of still) expect(working.has(pose)).toBe(false)
+    }
+    const badge = figure('work', 'manager', 'clawd').legs[1]
+    expect(badge).toBe('▾')
+    expect(displayWidth(badge)).toBe(1)
+    expect(/\p{Extended_Pictographic}/u.test(badge)).toBe(false)
+  })
+
+  test('the employee card moves only while that employee works', () => {
+    const office = officeOf([person('w', 'QA팀', 'working'), person('d', 'QA팀', 'done')])
+    const plan = planOf(office, new Set(), 'ko')
+    const frames = (id: string, off: Set<string> = new Set()) =>
+      new Set(Array.from({ length: FRAMES }, (_, beat) => (memberView({ office, locale: 'ko', kit: 'clawd', width: 90, plan, off, log: {}, beat }, id)?.rows ?? []).map(row => row.text).join('\n')))
+    expect(frames('w').size).toBeGreaterThan(1)
+    expect(frames('d').size).toBe(1)
+    expect(frames('d', new Set(['d'])).size).toBe(1)
+    const room = plan.floors.flatMap(floor => floor.rooms)[0]
+    const team = new Set(Array.from({ length: FRAMES }, (_, beat) => (teamView({ office, locale: 'ko', kit: 'clawd', width: 90, plan, off: new Set(), log: {}, beat }, room?.key ?? '')?.rows ?? []).map(row => row.text).join('\n')))
+    expect(team.size).toBeGreaterThan(1)
   })
 })
 
@@ -202,7 +384,7 @@ describe('tall buildings', () => {
       expect(text).toMatch(/│ 1F │ {2}로비/)
       expect(text).toMatch(/▸ (위로|아래로) \d+층 더/)
       const lift = busyLift(top, ticks)
-      if (tower.animated && viewOf(lift, top).step !== undefined) expect(tower.rows.some(row => (/│([^│║]{1,7})║/.exec(row.text)?.[1] ?? '').trim() !== '')).toBe(true)
+      if (tower.animated && viewOf(lift, top).step !== undefined) expect(tower.rows.some(row => /│(\[|┌|📨|📦| )[^│]{1,8}│ *$/.test(row.text))).toBe(true)
     }
     const still = draw(TOWER, 60, 14, { scroll: 0 })
     expect(still.scroll?.max ?? 0).toBeGreaterThan(0)
@@ -426,18 +608,18 @@ describe('pane', () => {
     expect(await shown(ui)).toContain('📨⏳')
     expect(await shown(ui)).toContain('우편함   비어 있음')
     await clock.advance(400)
-    expect(await shown(ui)).toMatch(/·····  \S+ 과장 · 탑승/)
+    expect(await shown(ui)).toMatch(/·····   \S+ 과장 · 탑승/)
     let delivered = false
     for (let i = 0; i < 20 && !delivered; i++) {
       await clock.advance(120)
-      delivered = (await shown(ui)).includes('📨▐▙█▟▌')
+      delivered = (await shown(ui)).includes('📨▀█▛█▜█▀')
     }
     expect(delivered).toBe(true)
     expect(await shown(ui)).toContain('📨 보고 1건')
     await clock.advance(2000)
     const settled = await shown(ui)
     expect(settled).toMatch(/우편함 {3}\S+ 과장 — 회귀/)
-    expect(settled).toContain('═[3F]══╗')
+    expect(settled).toContain('┬─[3F]────╮')
   })
 
   test('the next prompt sends finished people home and re-engaging brings them back', KO, async ($: Engine, on: On) => {
@@ -448,7 +630,7 @@ describe('pane', () => {
     await clock.advance(5000)
     await prompt($)
     await clock.advance(400)
-    expect(await shown(ui)).toMatch(/·····  \S+ 과장 · 탑승/)
+    expect(await shown(ui)).toMatch(/·····   \S+ 과장 · 탑승/)
     let walked = false
     for (let i = 0; i < 30 && !walked; i++) {
       await clock.advance(60)
@@ -539,8 +721,8 @@ describe('pane', () => {
     await hire($, '[QA팀] 회귀', 'sonnet', 'q')
     const ui = await mount($)
     const text = await shown(ui)
-    expect(text).toMatch(/\(\^o\^\) {2}\S+ 과장/)
-    expect(text).not.toContain('▐▛█▜▌')
+    expect(text).toMatch(/\\\(\^o\^\)\/ {2}\S+ 과장/)
+    expect(text).not.toContain('▄█▛█▜█▄')
   })
 
   for (const [extra, stays] of [

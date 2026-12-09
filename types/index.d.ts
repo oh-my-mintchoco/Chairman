@@ -140,7 +140,7 @@ declare module 'claude-code' {
       isOn: boolean
       autoOn: boolean
       docksPane: boolean
-      blink: boolean
+      beat: number
       staff: Shaped<ChairmanEmployee[]>
       hired: Shaped<Record<string, number>>
       fired: Shaped<Record<string, number>>
