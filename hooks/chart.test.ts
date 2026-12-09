@@ -21,9 +21,12 @@ import {
   titleStyleOf,
   topOf,
   outranks,
+  coordinatedOf,
   joinPath,
   parseDepartment,
   positionUnit,
+  resolveOffice,
+  shownPath,
   scopesOf,
   staffKeyOf,
   pickName,
@@ -1053,7 +1056,7 @@ describe('affiliates, offices and staff functions', () => {
     expect(parseDepartment(`[${'가'.repeat(65)}] t`, 'ko').department).toBe('총무팀')
     expect(splitPath('@pay/개발본부/플랫폼실/백엔드팀')).toEqual({ affiliate: 'pay', division: '개발본부', office: '플랫폼실', team: '백엔드팀' })
     for (const key of ['QA팀', '개발본부/백엔드팀', '@pay/개발본부', '@pay/개발본부/플랫폼실/백엔드팀', 'a/b/c/d']) expect(joinPath(splitPath(key))).toBe(key)
-    expect(scopesOf(splitPath('@pay/개발본부/플랫폼실/백엔드팀'))).toEqual(['@pay/개발본부/플랫폼실/백엔드팀', '@pay/개발본부/플랫폼실', '@pay/개발본부', '@pay'])
+    expect(scopesOf(splitPath('@pay/개발본부/플랫폼실/백엔드팀'))).toEqual(['@pay/개발본부/플랫폼실/백엔드팀', '@pay/개발본부/플랫폼실/*', '@pay/개발본부', '@pay'])
     expect(scopesOf(splitPath('QA팀'))).toEqual(['QA팀'])
   })
 
@@ -1187,6 +1190,13 @@ describe('affiliates, offices and staff functions', () => {
     expect(positionUnit('divisionHead', at('a', '@p/x/o/t', 'opus'))).toBe('@p/x')
     expect(positionUnit('affiliateCeo', at('a', '@p/x/o/t', 'opus'))).toBe('@p')
     expect(positionUnit('coordinator', at('a', '기획팀', 'opus'))).toBe('기획팀')
+    expect(coordinatedOf('페이플로우', ['@pay', '@shop'])).toBe('페이플로우 (@pay, @shop)')
+    expect(coordinatedOf(undefined, ['@pay', '@shop'])).toBe('@pay, @shop')
+    expect(coordinatedOf('페이플로우', [])).toBe('페이플로우')
+    expect(coordinatedOf(undefined, [])).toBeUndefined()
+    expect(leadBrief('ko', '기획팀', 'coordinator', '페이플로우 (@pay, @shop)')).toContain('당신은 페이플로우 (@pay, @shop)의 총괄입니다')
+    expect(leadBrief('ko', '기획팀', 'coordinator', '페이플로우')).toContain('"[기획팀] (인턴) 할 일"')
+    expect(leadBrief('en', 'Planning', 'coordinator', 'Payflow')).toContain('You are the Group Coordinator of Payflow.')
   })
 
   test('a staff-only office draws chips under the CEO box and a staff column', () => {
@@ -1214,7 +1224,8 @@ describe('affiliates, offices and staff functions', () => {
     expect(matchUnit([], [{ '@solo/x': 1 }], '@solo')).toMatchObject({ kind: 'unit', isDivision: true, members: [] })
     const counts = { '@pay/개발본부/백엔드팀': 2, '@pay/QA팀': 1, '@shop/디자인팀': 1, 감사실: 1 }
     expect(withoutUnit(counts, '@pay')).toEqual({ '@shop/디자인팀': 1, 감사실: 1 })
-    expect(withoutUnit({ 'a/b/c': 1, 'a/b/d': 1, 'a/e': 1 }, 'a/b')).toEqual({ 'a/e': 1 })
+    expect(withoutUnit({ 'a/b/c': 1, 'a/b/d': 1, 'a/e': 1 }, 'a/b/*')).toEqual({ 'a/e': 1 })
+    expect(withoutUnit({ 'a/b': 1, 'a/b/c': 1 }, 'a/b')).toEqual({ 'a/b/c': 1 })
   })
 
   test('the partner review note names the audit unit and a hire mentioning #p<seq> or the partner clears it', () => {
@@ -1223,5 +1234,95 @@ describe('affiliates, offices and staff functions', () => {
     expect(mentionsEngagement('[감사실] #p30 검수', 3, 'agy')).toBe(false)
     expect(mentionsEngagement('[감사실] codex 납품 검수', 7, 'codex')).toBe(true)
     expect(mentionsEngagement('[감사실] codexify', 7, 'codex')).toBe(false)
+  })
+})
+
+describe('QA fixes for WP2 paths', () => {
+  const one = (id: string, department: string, extra: Partial<ChairmanEmployee> = {}): ChairmanEmployee => ({
+    id, name: id, department, ...splitPath(department), task: id, rank: '부장', years: '5년차', model: 'opus', status: 'done', ...extra,
+  })
+
+  test('a team and an office with the same name stay apart: the plain path is the team, path/* the office', () => {
+    const staff = [one('t', '개발본부/플랫폼'), one('o1', '개발본부/플랫폼/백엔드팀'), one('o2', '개발본부/플랫폼/프론트팀')]
+    const counts = [{ '개발본부/플랫폼': 1, '개발본부/플랫폼/백엔드팀': 1, '개발본부/플랫폼/프론트팀': 1 }]
+    expect((matchFire(staff, '개발본부/플랫폼') as { members: ChairmanEmployee[] }).members.map(m => m.id)).toEqual(['t'])
+    expect((matchFire(staff, '개발본부/플랫폼/*') as { members: ChairmanEmployee[] }).members.map(m => m.id)).toEqual(['o1', 'o2'])
+    expect(matchUnit(staff, counts, '개발본부/플랫폼')).toMatchObject({ kind: 'unit', path: '개발본부/플랫폼', isDivision: false, members: [{ id: 't' }] })
+    expect(matchUnit(staff, counts, '개발본부/플랫폼/*')).toMatchObject({ kind: 'unit', path: '개발본부/플랫폼/*', isDivision: true })
+    expect(withoutUnit(counts[0] ?? {}, '개발본부/플랫폼')).toEqual({ '개발본부/플랫폼/백엔드팀': 1, '개발본부/플랫폼/프론트팀': 1 })
+    expect(withoutUnit(counts[0] ?? {}, '개발본부/플랫폼/*')).toEqual({ '개발본부/플랫폼': 1 })
+    const officeOnly = staff.slice(1)
+    expect(matchUnit(officeOnly, [], '개발본부/플랫폼')).toMatchObject({ path: '개발본부/플랫폼/*', isDivision: true })
+    expect((matchFire(officeOnly, '개발본부/플랫폼') as { members: ChairmanEmployee[] }).members.length).toBe(2)
+    expect(joinPath(splitPath('개발본부/플랫폼/*'))).toBe('개발본부/플랫폼/*')
+    const text = renderChart({ isOn: true, staff, hired: {} }, 160, 'ko')
+    expect(text.filter(line => line.includes('▸ 플랫폼')).length).toBe(1)
+    expect(text.some(line => line.includes('├ 플랫폼 (근무중 0 · 완료 1 · 누적 1명)'))).toBe(true)
+  })
+
+  test('a two-segment path names an existing office unless a team of that name has members; * never makes a team', () => {
+    const office = [{ division: '개발본부', office: '플랫폼실', team: '도구팀' }]
+    const resolved = resolveOffice(splitPath('개발본부/플랫폼실'), office, office)
+    expect(resolved).toEqual({ division: '개발본부', office: '플랫폼실' })
+    expect(joinPath(resolved)).toBe('개발본부/플랫폼실/*')
+    expect(splitPath(joinPath(resolved))).toEqual(resolved)
+    expect(shownPath(joinPath(resolved))).toBe('개발본부/플랫폼실')
+    expect(resolveOffice(splitPath('개발본부/플랫폼실'), office, [...office, { division: '개발본부', team: '플랫폼실' }])).toEqual({ division: '개발본부', team: '플랫폼실' })
+    expect(resolveOffice(splitPath('개발본부/도구팀'), office, office)).toEqual({ division: '개발본부', team: '도구팀' })
+    expect(resolveOffice(splitPath('@pay/개발본부/플랫폼실'), office, office)).toEqual({ affiliate: 'pay', division: '개발본부', team: '플랫폼실' })
+    expect(parseDepartment('[개발본부/플랫폼실/*] x', 'ko')).toMatchObject({ department: '개발본부/플랫폼실', team: '플랫폼실' })
+    expect(parseDepartment('[*] x', 'ko')).toMatchObject({ department: '총무팀', division: '총무팀' })
+    const direct = one('d', '개발본부/플랫폼실/*')
+    const staff = [direct, one('t', '개발본부/플랫폼실/도구팀'), one('i', '개발본부/플랫폼실/인프라팀')]
+    expect(positionUnit('officeHead', staff[1] ?? direct)).toBe('개발본부/플랫폼실')
+    expect(positionUnit('teamLead', direct)).toBe('개발본부/플랫폼실')
+    expect((matchFire(staff, '개발본부/플랫폼실') as { members: ChairmanEmployee[] }).members.map(m => m.id)).toEqual(['d', 't', 'i'])
+    const counts = [{ '개발본부/플랫폼실': 1, '개발본부/플랫폼실/*': 1, '개발본부/플랫폼실/도구팀': 1 }]
+    expect(matchUnit(staff, counts, '개발본부/플랫폼실')).toMatchObject({ path: '개발본부/플랫폼실/*', isDivision: true, members: [{ id: 'd' }, { id: 't' }, { id: 'i' }] })
+    const text = renderChart({ isOn: true, staff, hired: {} }, 160, 'ko')
+    expect(text.some(line => line.includes('*'))).toBe(false)
+    expect(text.some(line => /▸ 플랫폼실/.test(line))).toBe(true)
+    expect(text.some(line => line.includes('플랫폼실 (근무중'))).toBe(false)
+  })
+
+  test('a bare staff name covers its teams, staff/team is one team, and an affiliate division of that name stays apart', () => {
+    const staff = [one('s', '감사실'), one('l', '감사실/보안팀'), one('p', '@pay/감사실/보안팀')]
+    expect((matchFire(staff, '감사실') as { members: ChairmanEmployee[] }).members.map(m => m.id)).toEqual(['s', 'l'])
+    expect(matchUnit(staff, [], 'Audit')).toMatchObject({ path: '감사실', isDivision: true, members: [{ id: 's' }, { id: 'l' }] })
+    expect(withoutUnit({ 감사실: 1, '감사실/보안팀': 1, Audit: 2, 'Audit/x': 1, '@pay/감사실/보안팀': 1 }, '감사실')).toEqual({ '@pay/감사실/보안팀': 1 })
+    expect(matchUnit(staff, [], 'Audit/보안팀')).toMatchObject({ path: '감사실/보안팀', isDivision: false, members: [{ id: 'l' }] })
+    expect(withoutUnit({ 감사실: 1, '감사실/보안팀': 1, 'Audit/보안팀': 1 }, '감사실/보안팀')).toEqual({ 감사실: 1 })
+    expect(parseDepartment('[HR/채용팀/면접] x', 'ko')).toMatchObject({ department: '인사팀/채용팀/면접', division: '인사팀', team: '채용팀/면접' })
+    expect(parseDepartment('[HR/채용팀/면접] x', 'ko').office).toBeUndefined()
+  })
+
+  test('fire and disband resolve staff names from every locale and alias', () => {
+    const staff = [one('a', '감사실'), one('h', '인사팀')]
+    for (const target of ['Audit', 'audit', '監査室', '审计室']) {
+      expect(matchUnit(staff, [], target)).toMatchObject({ kind: 'unit', path: '감사실', members: [{ id: 'a' }] })
+      expect((matchFire(staff, target) as { members: ChairmanEmployee[] }).members.map(m => m.id)).toEqual(['a'])
+    }
+    expect(matchUnit(staff, [], 'HR')).toMatchObject({ path: '인사팀', members: [{ id: 'h' }] })
+    expect(matchUnit([], [{ HR: 1 }], '인사팀')).toMatchObject({ kind: 'unit', path: 'HR' })
+  })
+
+  test('staff units with names from several locales draw one chip and one box', () => {
+    const office: ChairmanOffice = { isOn: true, staff: [one('a', '인사팀', { status: 'working' }), one('b', 'HR', { status: 'working' })], hired: { HR: 1, 인사팀: 1 } }
+    const text = renderChart(office, 160, 'ko')
+    expect(text.filter(line => line.includes('🧾인사')).length).toBe(1)
+    expect(text.some(line => line.includes('🧾인사 ●2'))).toBe(true)
+    expect(text.filter(line => line.includes('│ 🧾 인사팀 │')).length).toBe(1)
+    expect(positionsOf(office).get('a')).toBe('teamLead')
+    const marked = positionsOf({ staff: [one('a', 'HR'), one('b', '인사팀', { position: 'teamLead', model: 'haiku' })], hired: {} })
+    expect([...marked.entries()]).toEqual([['b', 'teamLead']])
+  })
+
+  test('an empty affiliate is no affiliate', () => {
+    expect(splitPath('@/a/b')).toEqual({ division: 'a', team: 'b' })
+    expect(splitPath('계열사:/a')).toEqual({ division: 'a' })
+    expect(splitPath('@')).toEqual({ division: '' })
+    expect(parseDepartment('[@/a/b] t', 'ko')).toEqual({ department: 'a/b', division: 'a', team: 'b', task: 't' })
+    expect(parseDepartment('[@] t', 'ko')).toMatchObject({ department: '총무팀', division: '총무팀' })
+    expect(matchUnit([one('x', '@')], [], '@').kind).toBe('none')
   })
 })

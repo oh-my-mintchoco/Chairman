@@ -99,31 +99,71 @@ const AFFILIATE_MARK = /^(?:@|(?:계열사|affiliate|系列会社|子公司)\s*[
 export function splitPath(path: string): Place {
   const trimmed = path.trim()
   const mark = AFFILIATE_MARK.exec(trimmed)
-  const parts = (mark ? trimmed.slice(mark[0].length) : trimmed)
+  const rest = mark ? trimmed.slice(mark[0].length) : trimmed
+  const parts = rest
     .split('/')
     .map(part => part.trim())
     .filter(part => part !== '')
-  const affiliate = mark && parts.length > 0 ? parts.shift() : undefined
-  const division = parts[0] ?? (affiliate !== undefined ? '' : trimmed)
+  const affiliate = mark && !rest.startsWith('/') && parts.length > 0 ? parts.shift() : undefined
+  const division = parts[0] ?? (mark ? '' : trimmed)
   const aff = affiliate !== undefined ? { affiliate } : {}
-  if (parts.length <= 1) return { ...aff, division }
-  if (parts.length === 2) return { ...aff, division, team: parts[1] ?? '' }
-  return { ...aff, division, office: parts[1] ?? '', team: parts.slice(2).join('/') }
+  const tail = parts.slice(1)
+  if (tail.length === 0) return { ...aff, division }
+  if (affiliate === undefined && staffKeyOf(division) !== undefined) return { division, team: tail.join('/') }
+  if (tail.length === 1) return tail[0] === OFFICE_MARK ? { ...aff, division } : { ...aff, division, team: tail[0] ?? '' }
+  const office = tail[0] ?? ''
+  const team = tail.slice(1).join('/')
+  return team === OFFICE_MARK ? { ...aff, division, office } : { ...aff, division, office, team }
 }
 
 export function joinPath(place: Place): string {
   const head = place.affiliate !== undefined ? [`@${place.affiliate}`] : []
-  return [...head, place.division, place.office ?? '', place.team ?? ''].filter(part => part !== '').join('/')
+  const team = place.team ?? (place.office !== undefined && place.office !== '' ? OFFICE_MARK : '')
+  return [...head, place.division, place.office ?? '', team].filter(part => part !== '').join('/')
+}
+
+export function shownPath(path: string): string {
+  return path.endsWith(`/${OFFICE_MARK}`) ? path.slice(0, -OFFICE_MARK.length - 1) : path
 }
 
 export function withinPath(path: string, scope: string): boolean {
   return path === scope || path.startsWith(`${scope}/`)
 }
 
+export const OFFICE_MARK = '*'
+
+export function officePath(place: Place): string {
+  const aff = place.affiliate !== undefined ? { affiliate: place.affiliate } : {}
+  return place.office !== undefined ? joinPath({ ...aff, division: place.division, office: place.office }) : `${joinPath({ ...aff, division: place.division })}/${OFFICE_MARK}`
+}
+
+export function isTeamPath(path: string): boolean {
+  const team = splitPath(path).team
+  return team !== undefined && team !== OFFICE_MARK
+}
+
+export function inPath(path: string, scope: string): boolean {
+  const unit = splitPath(scope)
+  const staffKey = staffKeyOfPlace(unit)
+  if (staffKey !== undefined) {
+    const place = splitPath(path)
+    return staffKeyOfPlace(place) === staffKey && (unit.team === undefined || keyOf(place.team ?? '') === keyOf(unit.team))
+  }
+  if (scope.endsWith(`/${OFFICE_MARK}`)) return path.startsWith(scope.slice(0, -OFFICE_MARK.length))
+  if (isTeamPath(scope)) return path === scope
+  return withinPath(path, scope)
+}
+
+export function coordinatedOf(company: string | undefined, affiliates: readonly string[]): string | undefined {
+  const list = affiliates.join(', ')
+  if (company === undefined || company === '') return list === '' ? undefined : list
+  return list === '' ? company : `${company} (${list})`
+}
+
 export function scopesOf(place: Place): string[] {
   const aff = place.affiliate !== undefined ? { affiliate: place.affiliate } : {}
   const out = [joinPath(place)]
-  if (place.office !== undefined && place.team !== undefined) out.push(joinPath({ ...aff, division: place.division, office: place.office }))
+  if (place.office !== undefined && place.team !== undefined) out.push(officePath(place))
   if (place.office !== undefined || place.team !== undefined) out.push(joinPath({ ...aff, division: place.division }))
   if (place.affiliate !== undefined) out.push(`@${place.affiliate}`)
   return out.filter((one, i) => one !== '' && out.indexOf(one) === i)
@@ -157,16 +197,26 @@ export function staffKeyOf(name: string): StaffKey | undefined {
 }
 
 export function staffKeyOfPlace(place: Place): StaffKey | undefined {
-  if (place.affiliate !== undefined || place.office !== undefined || place.team !== undefined) return undefined
+  if (place.affiliate !== undefined || place.office !== undefined) return undefined
   return staffKeyOf(place.division)
+}
+
+export function resolveOffice(place: Place, known: readonly Place[], members: readonly Place[]): Place {
+  if (place.office !== undefined || place.team === undefined || staffKeyOfPlace(place) !== undefined) return place
+  const same = (one: Place): boolean => one.affiliate === place.affiliate && keyOf(one.division) === keyOf(place.division)
+  const name = keyOf(place.team)
+  const office = known.find(one => same(one) && one.office !== undefined && keyOf(one.office) === name)?.office
+  if (office === undefined) return place
+  if (members.some(one => same(one) && one.office === undefined && keyOf(one.team ?? '') === name)) return place
+  return { ...(place.affiliate !== undefined ? { affiliate: place.affiliate } : {}), division: place.division, office }
 }
 
 export function positionUnit(position: Position, one: ChairmanEmployee): string {
   const place = placeOf(one)
   const aff = place.affiliate !== undefined ? { affiliate: place.affiliate } : {}
-  if (position === 'teamLead') return joinPath(place)
+  if (position === 'teamLead') return shownPath(joinPath(place))
   if (position === 'affiliateCeo' && place.affiliate !== undefined) return `@${place.affiliate}`
-  if (position === 'officeHead' && place.office !== undefined) return joinPath({ ...aff, division: place.division, office: place.office })
+  if (position === 'officeHead' && place.office !== undefined) return shownPath(joinPath({ ...aff, division: place.division, office: place.office }))
   return joinPath({ ...aff, division: place.division })
 }
 
@@ -289,12 +339,16 @@ function canonicalPlace(place: Place, locale: Locale): Place {
   const s = stringsOf(locale)
   if (place.division === '') return { ...place, division: s.fallbackDepartment }
   const staffKey = staffKeyOfPlace(place)
-  return staffKey === undefined ? place : { division: s.staffNames[staffKey] }
+  return staffKey === undefined ? place : { division: s.staffNames[staffKey], ...(place.team !== undefined ? { team: place.team } : {}) }
 }
 
 export function parseDepartment(description: string, locale: Locale): ParsedDepartment {
   const match = /^\s*[[［【]([^\]］】\n]{1,64})[\]］】]\s*([\s\S]*)$/.exec(description)
-  const raw = match?.[1]?.trim() ?? ''
+  const raw = (match?.[1] ?? '')
+    .split('/')
+    .filter(part => part.trim() !== OFFICE_MARK)
+    .join('/')
+    .trim()
   const parsed = splitPath(raw)
   if (match && raw !== '' && (parsed.division !== '' || parsed.affiliate !== undefined) && !/^\/+$/.test(raw)) {
     const place = canonicalPlace(parsed, locale)
@@ -574,7 +628,7 @@ export function placeOf(one: ChairmanEmployee): Place {
     return {
       ...(one.affiliate !== undefined && one.affiliate !== '' ? { affiliate: one.affiliate } : {}),
       division: one.division,
-      ...(one.office !== undefined && one.office !== '' && one.team !== undefined && one.team !== '' ? { office: one.office } : {}),
+      ...(one.office !== undefined && one.office !== '' ? { office: one.office } : {}),
       ...(one.team !== undefined && one.team !== '' ? { team: one.team } : {}),
     }
   }
@@ -616,10 +670,10 @@ export function topOf(
 export function leaderOf(staff: readonly ChairmanEmployee[], path: string, inheritModel?: string): ChairmanEmployee | undefined {
   const place = splitPath(path)
   const [leaf = joinPath(place), ...above] = scopesOf(place)
-  const inScope = (scope: string): ChairmanEmployee[] => staff.filter(one => withinPath(joinPath(placeOf(one)), scope))
+  const inScope = (scope: string): ChairmanEmployee[] => staff.filter(one => inPath(joinPath(placeOf(one)), scope))
   const wide = (one: ChairmanEmployee): boolean => designatedOf(one) !== undefined && designatedOf(one) !== 'teamLead'
   const first =
-    place.team !== undefined
+    isTeamPath(leaf)
       ? topOf(staff.filter(one => joinPath(placeOf(one)) === leaf), one => designatedOf(one) === 'teamLead', inheritModel)
       : topOf(inScope(leaf), one => designatedOf(one) !== undefined, inheritModel)
   if (first !== undefined) return first
@@ -631,8 +685,17 @@ export function leaderOf(staff: readonly ChairmanEmployee[], path: string, inher
 }
 
 function scopeOf(position: Position, one: ChairmanEmployee): string {
-  if (position === 'coordinator' || (position === 'affiliateCeo' && placeOf(one).affiliate === undefined)) return position
+  const place = placeOf(one)
+  if (position === 'coordinator' || (position === 'affiliateCeo' && place.affiliate === undefined)) return position
+  const staffKey = staffKeyOfPlace(place)
+  if (staffKey !== undefined && !(position === 'teamLead' && place.team !== undefined)) return `${position}:staff:${staffKey}`
+  if (position === 'teamLead') return `${position}:${joinPath(place)}`
+  if (position === 'officeHead' && place.office !== undefined) return `${position}:${officePath(place)}`
   return `${position}:${positionUnit(position, one)}`
+}
+
+function unitScope(unit: Unit): string {
+  return unit.staffKey !== undefined ? `staff:${unit.staffKey}` : unit.path
 }
 
 function assignPositions(staff: readonly ChairmanEmployee[], roots: readonly Unit[], inheritModel?: string): Map<string, Position> {
@@ -653,17 +716,22 @@ function assignPositions(staff: readonly ChairmanEmployee[], roots: readonly Uni
     if (members.length > 1 || interns.some(intern => intern.parentId === pick.id)) out.set(pick.id, position)
   }
   const division = (unit: Unit): void => {
+    const scope = unitScope(unit)
     if (unit.children.length === 0) {
-      if (!named.has(`divisionHead:${unit.path}`) && !named.has(`officeHead:${unit.path}`)) auto('teamLead', unit.path, unit.members, unit.interns)
+      if (!named.has(`divisionHead:${scope}`) && !named.has(`officeHead:${scope}`)) auto('teamLead', scope, unit.members, unit.interns)
       return
     }
-    if (unit.children.length + (unit.members.length > 0 ? 1 : 0) > 1) auto('divisionHead', unit.path, unit.staff, unit.allInterns)
+    if (unit.children.length + (unit.members.length > 0 ? 1 : 0) > 1) auto('divisionHead', scope, unit.staff, unit.allInterns)
     for (const child of unit.children) {
       if (child.kind !== 'office') {
         auto('teamLead', child.path, child.members, child.interns)
         continue
       }
-      if (child.children.length > 1) auto('officeHead', child.path, child.staff, child.allInterns)
+      if (child.children.length === 0) {
+        auto('teamLead', child.path, child.members, child.interns)
+        continue
+      }
+      if (child.children.length + (child.members.length > 0 ? 1 : 0) > 1) auto('officeHead', child.path, child.staff, child.allInterns)
       for (const team of child.children) auto('teamLead', team.path, team.members, team.interns)
     }
   }
@@ -709,14 +777,14 @@ function settle(unit: Unit, direct: ReadonlyMap<Unit, number>): void {
   unit.internsUsed += unit.children.reduce((sum, child) => sum + child.internsUsed, 0)
 }
 
-export function unitsOf(office: ChairmanOffice, ctx: Pick<Context, 'reportPaths'>): Unit[] {
+export function unitsOf(office: ChairmanOffice, ctx: Pick<Context, 'reportPaths' | 's'>): Unit[] {
   const roots: Unit[] = []
   const byKey = new Map<string, Unit>()
   const ensure = (kind: UnitKind, name: string, path: string, parent: Unit | undefined, icon?: string, staffKey?: StaffKey): Unit => {
-    const key = `${kind}:${path}`
+    const key = staffKey !== undefined ? `staff:${staffKey}` : `${kind}:${path}`
     let unit = byKey.get(key)
     if (unit === undefined) {
-      unit = newUnit(kind, name, path, ctx.reportPaths.some(one => withinPath(one, path)), icon, staffKey)
+      unit = newUnit(kind, name, path, ctx.reportPaths.some(one => inPath(one, path)), icon, staffKey)
       byKey.set(key, unit)
       ;(parent?.children ?? roots).push(unit)
     }
@@ -724,13 +792,16 @@ export function unitsOf(office: ChairmanOffice, ctx: Pick<Context, 'reportPaths'
   }
   const chainOf = (place: Place): Unit[] => {
     const staffKey = staffKeyOfPlace(place)
-    if (staffKey !== undefined) return [ensure('staff', place.division, place.division, undefined, STAFF_ICONS[staffKey], staffKey)]
+    if (staffKey !== undefined) {
+      const root = ensure('staff', ctx.s.staffNames[staffKey], place.division, undefined, STAFF_ICONS[staffKey], staffKey)
+      return place.team === undefined ? [root] : [root, ensure('team', place.team, joinPath(place), root, knownIcon(place.team))]
+    }
     const chain: Unit[] = []
     const aff = place.affiliate !== undefined ? { affiliate: place.affiliate } : {}
     if (place.affiliate !== undefined) chain.push(ensure('affiliate', place.affiliate, `@${place.affiliate}`, undefined, AFFILIATE_ICON))
     chain.push(ensure('division', place.division, joinPath({ ...aff, division: place.division }), chain[chain.length - 1], departmentIcon(place.division)))
     if (place.office !== undefined) {
-      chain.push(ensure('office', place.office, joinPath({ ...aff, division: place.division, office: place.office }), chain[chain.length - 1]))
+      chain.push(ensure('office', place.office, officePath(place), chain[chain.length - 1]))
     }
     if (place.team !== undefined) chain.push(ensure('team', place.team, joinPath(place), chain[chain.length - 1], knownIcon(place.team)))
     return chain
@@ -841,7 +912,7 @@ function reportLine(report: ChairmanReport, locale: Locale, names: Readonly<Reco
     if (report.status === 'failed') delivered.add(` ${MARKS.failed} ${s.reportFailed}`, MARK_STYLES.failed)
     return delivered
   }
-  const [before = '', after = ''] = s.reportLine(report.department, SLOT, report.task).split(SLOT)
+  const [before = '', after = ''] = s.reportLine(shownPath(report.department), SLOT, report.task).split(SLOT)
   const line = new Line().add(before, REPORT_STYLE)
   const key = report.titleKey ?? titleOf(report.model, report.effort, fallbackModel)
   addPerson(line, report.name, titleText(key, locale), yearsOf(report.effort, locale), key)
@@ -1043,7 +1114,7 @@ const WIDE_BRANCHES: Branches = { branch: last => (last ? '└ ' : '├ '), stem
 
 const NARROW_BRANCHES: Branches = { branch: last => (last ? '└─ ' : '├─ '), stem: last => (last ? '    ' : '│   '), compact: false }
 
-function itemRows(items: readonly Item[], base: () => Line, pre: string, branches: Branches, ctx: Context, width: number, rows: ChartRow[]): void {
+function itemRows(items: readonly Item[], base: () => Line, pre: string, branches: Branches, ctx: Context, width: number | undefined, rows: ChartRow[]): void {
   items.forEach((item, i) => {
     const isLast = i === items.length - 1
     const line = base().add(pre + branches.branch(isLast))
@@ -1336,7 +1407,7 @@ function bodyRows(roots: readonly Unit[], width: number, ctx: Context, layout: L
 }
 
 function staffColumnRows(staffUnits: readonly Unit[], ctx: Context): ChartRow[] {
-  const shown = staffUnits.filter(unit => unit.members.length + unit.interns.length > 0)
+  const shown = staffUnits.filter(unit => unit.staff.length + unit.allInterns.length > 0)
   if (shown.length === 0) return []
   const rows: ChartRow[] = [plainRow(ctx.s.staffHeading, 'header', DEPT_STYLE)]
   shown.forEach((unit, p) => {
@@ -1346,10 +1417,7 @@ function staffColumnRows(staffUnits: readonly Unit[], ctx: Context): ChartRow[] 
     rows.push(plainRow(boxWithMark(inner, true, undefined, ''), unitTone(unit), DEPT_STYLE))
     rows.push(plainRow(`│${label}│`, unitTone(unit), DEPT_STYLE))
     rows.push(plainRow(boxWithMark(inner, false, 1, '┬'), unitTone(unit), DEPT_STYLE))
-    const members = arrange(unit.members, unit.interns)
-    members.forEach((one, i) => {
-      rows.push(addEmployee(new Line().add(` ${i === members.length - 1 ? '└' : '├'} `), one, true, ctx).row(toneOf(one, ctx)))
-    })
+    itemRows(itemsOf(unit), () => new Line(), ' ', WIDE_BRANCHES, ctx, undefined, rows)
   })
   return rows
 }
@@ -1382,7 +1450,7 @@ function partnerRows(ctx: Context): ChartRow[] {
       if (reporting) line.add(`${REPORT_MARK} `, REPORT_STYLE)
       if (one.model !== undefined) line.add(one.model, PARTNER_NAME_STYLE).add(' ')
       line.add(look.mark, look.style).add(` ${one.task}`, reporting ? { bold: true } : one.status === 'delivered' ? { dim: true } : PLAIN)
-      if (one.department !== undefined) line.add(` ${ctx.s.orderedBy(one.department)}`, { dim: true })
+      if (one.department !== undefined) line.add(` ${ctx.s.orderedBy(shownPath(one.department))}`, { dim: true })
       if (one.review === 'pending' && one.status === 'delivered') line.add(' ').add(ctx.s.reviewPending, REVIEW_STYLE)
       rows.push(line.row(reporting ? 'reporting' : look.tone))
     })

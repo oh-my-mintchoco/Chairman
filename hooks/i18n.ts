@@ -108,7 +108,7 @@ export type Strings = {
   companyAuto: (name: string) => string
   internsUsed: (n: number) => string
   positions: Readonly<Record<Position, string>>
-  leadParagraph: (unit: string, note: string, position: Position) => string
+  leadParagraph: (unit: string, note: string, position: Position, of?: string) => string
   soloNote: (unit: string) => string
 }
 
@@ -126,10 +126,10 @@ const JA_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '代表
 
 const ZH_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '总经理', divisionHead: '本部长', officeHead: '室主任', teamLead: '组长', coordinator: '总协调' }
 
-export function englishLeadParagraph(unit: string, note: string, position: Position): string {
+export function englishLeadParagraph(unit: string, note: string, position: Position, of = unit): string {
   const wide = position !== 'teamLead'
   return [
-    `You are the ${EN_POSITIONS[position]} of ${unit}. You may hire interns for quick, disposable subtasks with the Agent tool, description "[${unit}] (intern) <task>", and decide when they leave. Review their output before use; you remain responsible.${wide ? ' You may do this across your whole unit ("[Division/Team] (intern) <task>") and dismiss interns your team leads hired.' : ''}`,
+    `You are the ${EN_POSITIONS[position]} of ${of}. You may hire interns for quick, disposable subtasks with the Agent tool, description "[${unit}] (intern) <task>", and decide when they leave. Review their output before use; you remain responsible.${wide ? ' You may do this across your whole unit ("[Division/Team] (intern) <task>") and dismiss interns your team leads hired.' : ''}`,
     'Hire interns only under the Intern hiring criteria below. Interns report in the same short format as you.',
     `Handoff note: read ${note} before starting and update it before reporting. If the project's root .gitignore has no \`.chairman/\` line yet, add it first. Never commit the notes.`,
   ].join('\n')
@@ -258,7 +258,7 @@ const EN: Strings = {
   internTag: 'Intern',
   internsUsed: n => `${n} ${n === 1 ? 'intern' : 'interns'} used`,
   positions: EN_POSITIONS,
-  leadParagraph: (unit, note, position) => englishLeadParagraph(unit, note, position),
+  leadParagraph: (unit, note, position, of) => englishLeadParagraph(unit, note, position, of),
   soloNote: unit =>
     [
       `You are the only regular in ${unit}, so you may hire interns with the Agent tool, description "[${unit}] (intern) <task>".`,
@@ -398,9 +398,9 @@ const KO: Strings = {
   internTag: '인턴',
   internsUsed: n => `인턴 ${n}명 거쳐감`,
   positions: KO_POSITIONS,
-  leadParagraph: (unit, note, position) =>
+  leadParagraph: (unit, note, position, of = unit) =>
     [
-      `당신은 ${unit}의 ${KO_POSITIONS[position]}입니다. 빠르게 끝나는 일회성 하위 작업은 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있고, 언제 내보낼지는 당신이 정합니다. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.${position !== 'teamLead' ? ' 맡은 조직 전체에서 이렇게 할 수 있습니다. "[본부/팀] (인턴) 할 일"로 원하는 팀 아래에 두고, 팀장들이 고용한 인턴도 내보낼 수 있습니다.' : ''}`,
+      `당신은 ${of}의 ${KO_POSITIONS[position]}입니다. 빠르게 끝나는 일회성 하위 작업은 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있고, 언제 내보낼지는 당신이 정합니다. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.${position !== 'teamLead' ? ' 맡은 조직 전체에서 이렇게 할 수 있습니다. "[본부/팀] (인턴) 할 일"로 원하는 팀 아래에 두고, 팀장들이 고용한 인턴도 내보낼 수 있습니다.' : ''}`,
       '인턴은 아래의 Intern hiring criteria를 지킬 때만 고용하세요. 인턴도 당신과 같은 짧은 형식으로 보고합니다.',
       `인수인계 노트: 시작 전에 ${note}를 읽고 보고 전에 갱신하세요. 프로젝트 루트의 .gitignore에 \`.chairman/\` 줄이 없으면 먼저 추가하세요. 노트는 커밋하지 않습니다.`,
     ].join('\n'),
@@ -541,9 +541,9 @@ const JA: Strings = {
   internTag: 'インターン',
   internsUsed: n => `インターン ${n}名`,
   positions: JA_POSITIONS,
-  leadParagraph: (unit, note, position) =>
+  leadParagraph: (unit, note, position, of = unit) =>
     [
-      `あなたは${unit}の${JA_POSITIONS[position]}です。すぐ終わる使い捨ての小さな作業は、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇え、いつ外すかはあなたが決めます。インターンの成果は使う前に確認してください。責任はあなたにあります。${position !== 'teamLead' ? ' 担当する組織全体でこれができます。「[本部/チーム] (インターン) タスク」で好きなチームの下に置き、リーダーたちが雇ったインターンを外すこともできます。' : ''}`,
+      `あなたは${of}の${JA_POSITIONS[position]}です。すぐ終わる使い捨ての小さな作業は、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇え、いつ外すかはあなたが決めます。インターンの成果は使う前に確認してください。責任はあなたにあります。${position !== 'teamLead' ? ' 担当する組織全体でこれができます。「[本部/チーム] (インターン) タスク」で好きなチームの下に置き、リーダーたちが雇ったインターンを外すこともできます。' : ''}`,
       'インターンは下の Intern hiring criteria を満たすときだけ雇ってください。インターンもあなたと同じ短い形式で報告します。',
       `引き継ぎノート: 始める前に ${note} を読み、報告の前に更新してください。プロジェクト直下の .gitignore に \`.chairman/\` の行がなければ先に追加してください。ノートはコミットしません。`,
     ].join('\n'),
@@ -674,9 +674,9 @@ const ZH_CN: Strings = {
   internTag: '实习生',
   internsUsed: n => `用过实习生 ${n} 人`,
   positions: ZH_POSITIONS,
-  leadParagraph: (unit, note, position) =>
+  leadParagraph: (unit, note, position, of = unit) =>
     [
-      `你是${unit}的${ZH_POSITIONS[position]}。很快能做完的一次性小任务，你可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"，什么时候让他们走由你决定。实习生的产出用之前先审查，责任仍在你。${position !== 'teamLead' ? '你可以在所管的整个组织这样做：用"[部门/小组] (实习生) 任务"把实习生放在任意小组下，也可以辞退组长们招的实习生。' : ''}`,
+      `你是${of}的${ZH_POSITIONS[position]}。很快能做完的一次性小任务，你可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"，什么时候让他们走由你决定。实习生的产出用之前先审查，责任仍在你。${position !== 'teamLead' ? '你可以在所管的整个组织这样做：用"[部门/小组] (实习生) 任务"把实习生放在任意小组下，也可以辞退组长们招的实习生。' : ''}`,
       '只在符合下面的 Intern hiring criteria 时才招实习生。实习生也按和你一样的简短格式汇报。',
       `交接笔记：开始前先读 ${note}，汇报前更新它。如果项目根目录的 .gitignore 里还没有 \`.chairman/\` 这一行，先加上。笔记永不提交。`,
     ].join('\n'),
@@ -777,16 +777,16 @@ Limits: at most about 3 concurrent interns at a time; dismiss each with TaskStop
 export const REPORT_FORMAT =
   'Report format: end with a SHORT report of about 15 lines: Conclusion; Files changed (paths); Open issues; Evidence (paths, commands, line refs). Put anything longer in a file and cite its path.'
 
-export function leadBrief(locale: Locale, unit: string, position: Position): string {
+export function leadBrief(locale: Locale, unit: string, position: Position, of?: string): string {
   const s = stringsOf(locale)
-  return `${s.leadParagraph(unit, noteOf(unit), position)}\n\n${internCriteria(s)}`
+  return `${s.leadParagraph(unit, noteOf(unit), position, of)}\n\n${internCriteria(s)}`
 }
 
-export type SpawnRole = { unit: string; position: Position } | { unit: string; solo: true }
+export type SpawnRole = { unit: string; position: Position; of?: string } | { unit: string; solo: true }
 
 export function spawnAddendum(locale: Locale, role?: SpawnRole): string {
   if (role === undefined) return REPORT_FORMAT
-  const head = 'position' in role ? leadBrief(locale, role.unit, role.position) : stringsOf(locale).soloNote(role.unit)
+  const head = 'position' in role ? leadBrief(locale, role.unit, role.position, role.of) : stringsOf(locale).soloNote(role.unit)
   return `${head}\n\n${REPORT_FORMAT}`
 }
 
@@ -804,7 +804,7 @@ Grow a department into \`[Division/Team]\`, e.g. \`[${unit}] ${s.sampleTask}\`, 
 | --- | --- |
 | \`[${div.division}/${div.office}/${div.teams[0]}]\` | an office groups teams of a division |
 | \`[@payments-api/${unit}]\` | an affiliate (own product or repo) first; parts past the team fold into it |
-Staff functions report to you, prefixed alone (never under an affiliate): ${n.planning} turns big orders into a task list first · ${n.hr} reviews HR proposals · ${n.audit} is QA/security, cross-checking every division and all partner output · ${n.shared} serves all with infra/docs · ${n.rnd} researches · ${n.procurement} owns partner engagements.`
+Staff functions report to you, first in the prefix and never under an affiliate (they may hold teams): ${n.planning} turns big orders into a task list first · ${n.hr} reviews HR proposals · ${n.audit} is QA/security, cross-checking every division and all partner output · ${n.shared} serves all with infra/docs · ${n.rnd} researches · ${n.procurement} owns partner engagements.`
 }
 
 function positionSection(s: Strings, unit: string): string {

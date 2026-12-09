@@ -25,7 +25,10 @@ import {
   titleOf,
   titleText,
   topOf,
-  withinPath,
+  inPath,
+  coordinatedOf,
+  resolveOffice,
+  shownPath,
   yearsOf,
 } from './chart'
 import type { ChartSegment, Place, StaffKey } from './chart'
@@ -184,9 +187,14 @@ export function migrateEmployee(one: ChairmanEmployee, locale: Locale, fallback?
   const { isLead, isHead, affiliate, division, office, team, ...rest } = one
   const position: Position | undefined = one.position ?? (isHead === true ? 'divisionHead' : isLead === true ? 'teamLead' : undefined)
   const titleKey = one.titleKey ?? titleOf(one.model, one.effort, fallback)
+  const place = splitPath(one.department)
+  const staffKey = staffKeyOfPlace(place)
+  const staffPlace: Place | undefined = staffKey !== undefined ? { division: stringsOf(locale).staffNames[staffKey], ...(place.team !== undefined ? { team: place.team } : {}) } : undefined
+  const department = staffPlace !== undefined ? joinPath(staffPlace) : one.department
   return {
     ...rest,
-    ...placeFields(splitPath(one.department)),
+    department,
+    ...placeFields(staffPlace ?? place),
     rank: titleText(titleKey, locale),
     ...(titleKey !== undefined ? { titleKey } : {}),
     ...(position !== undefined ? { position } : {}),
@@ -343,9 +351,15 @@ async function addendumOf($: StateDollar, id: string, locale: Locale): Promise<s
     ...(inheritModel !== undefined ? { mainModel: inheritModel } : {}),
   }
   const position = positionsOf(office).get(one.id)
+  if (position === 'coordinator') {
+    const places = [...list.filter(isActive).map(placeOf), ...Object.keys(office.hired).map(splitPath)]
+    const affiliates = [...new Set(places.flatMap(place => (place.affiliate !== undefined ? [`@${place.affiliate}`] : [])))]
+    const of = coordinatedOf(await companyName($, locale), affiliates)
+    return spawnAddendum(locale, { unit: positionUnit(position, one), position, ...(of !== undefined ? { of } : {}) })
+  }
   if (position !== undefined) return spawnAddendum(locale, { unit: positionUnit(position, one), position })
   if (isFallbackDepartment(one.department) || !leadsUnit(list, one, inheritModel)) return spawnAddendum(locale)
-  return spawnAddendum(locale, { unit: pathOf(one), solo: true })
+  return spawnAddendum(locale, { unit: shownPath(pathOf(one)), solo: true })
 }
 
 async function definedEffort($: AgentDollar, agentId: string): Promise<string | undefined> {
@@ -632,7 +646,8 @@ async function disbandCommand($: AgentDollar, locale: Locale, verb: string, word
   const confirmed = words.some(word => CONFIRM_WORDS.has(word.toLowerCase()))
   const target = words.filter(word => !CONFIRM_WORDS.has(word.toLowerCase())).join(' ')
   const list = await read($, staff)
-  const unit = matchUnit(list, [await read($, hired), await read($, fired), await read($, interns)], target)
+  const counts = [await read($, hired), await read($, fired), await read($, interns)]
+  const unit = matchUnit(list, counts, target)
   const spec = findPartner(registry, target)
   if (unit.kind === 'none' && spec !== undefined) {
     const active = (await read($, engagements)).filter(one => one.partner === spec.id && (one.status === 'working' || one.status === 'contracted'))
@@ -646,9 +661,12 @@ async function disbandCommand($: AgentDollar, locale: Locale, verb: string, word
   const members = withInterns(list, unit.members)
   const regular = members.filter(one => !isIntern(one))
   const working = members.filter(one => one.status === 'working').length
+  const shown = shownPath(unit.path)
   if ((working > 0 || unit.isDivision) && !confirmed) {
+    const again = matchUnit(list, counts, shown)
+    const typed = again.kind === 'unit' && again.path === unit.path ? shown : unit.path
     return {
-      text: s.disbandConfirm(unit.path, regular.length, working, `/chairman ${verb} ${unit.path} ${s.confirmWord}`),
+      text: s.disbandConfirm(shown, regular.length, working, `/chairman ${verb} ${typed} ${s.confirmWord}`),
       isTextDisplayOnly: true,
     }
   }
@@ -659,10 +677,10 @@ async function disbandCommand($: AgentDollar, locale: Locale, verb: string, word
   await update(
     $,
     reports,
-    items => items.filter(one => one.partner !== undefined || !withinPath(joinPath(splitPath(one.department)), unit.path)),
+    items => items.filter(one => one.partner !== undefined || !inPath(joinPath(splitPath(one.department)), unit.path)),
     { lasts: 'transcript' },
   )
-  const reply: Reply = { text: s.disbandReply(unit.path, regular.length, stopped) }
+  const reply: Reply = { text: s.disbandReply(shown, regular.length, stopped) }
   return members.length > 0 ? { ...reply, context: [stopNote(members, pending)] } : { ...reply, isTextDisplayOnly: true }
 }
 
@@ -982,8 +1000,9 @@ export const register: Register = (on, options) => {
       const asIntern = caller !== undefined || (e.agentId === undefined && parsed.intern === true)
       if (e.agentId === undefined || caller !== undefined) {
         const hasPrefix = /^\s*[[［【]/.test(description)
-        const department = caller !== undefined && !hasPrefix ? caller.department : parsed.department
-        const place = splitPath(department)
+        const known = [...list.filter(isActive).map(placeOf), ...Object.keys(await read($, hired)).map(splitPath)]
+        const place = caller !== undefined && !hasPrefix ? placeOf(caller) : resolveOffice(splitPath(parsed.department), known, list.filter(isActive).map(placeOf))
+        const department = caller !== undefined && !hasPrefix ? caller.department : joinPath(place)
         const inheritModel = await fallbackModel($)
         const callEffort = effortLevelOf(e.effort)
         const titleKey = titleOf(e.model, callEffort ?? (await refreshEffort($)), inheritModel)
