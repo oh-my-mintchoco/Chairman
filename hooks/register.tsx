@@ -6,6 +6,7 @@ import {
   designatedOf,
   effortLevelOf,
   isIntern,
+  joinPath,
   latestReports,
   leaderOf,
   outranks,
@@ -14,19 +15,24 @@ import {
   pickEffort,
   pickName,
   positionsOf,
+  positionUnit,
   companyTitle,
   renderChart,
   renderPaneRows,
+  scopesOf,
   splitPath,
+  staffKeyOfPlace,
   titleOf,
   titleText,
+  topOf,
+  withinPath,
   yearsOf,
 } from './chart'
-import type { ChartSegment } from './chart'
+import type { ChartSegment, Place, StaffKey } from './chart'
 import { OPTION_DEFAULT_LOCALE, chairmanSection, isFallbackDepartment, isLocale, localeFromName, reminderOf, resolveLocale, spawnAddendum, stringsOf } from './i18n'
 import type { Locale, Position, SectionPartner } from './i18n'
 import { CONFIRM_WORDS, DISBAND_VERBS, FIRE_VERBS, describeMember, isActive, matchFire, matchUnit, pathOf, withoutUnit } from './office'
-import { detectPartnerCommand, findPartner, isEngageable, isGated, partnerArgv, partnerInputError, partnerRegistry } from './partners'
+import { detectPartnerCommand, findPartner, isEngageable, isGated, mentionsEngagement, partnerArgv, partnerInputError, partnerRegistry, reviewNote } from './partners'
 import type { PartnerSpec } from './partners'
 import { ALLOWED_TOOLS, COMPANY_TOOL, PARTNER_TOOL } from './prompt'
 
@@ -72,6 +78,9 @@ const company = atom({ plugin: 'chairman', key: 'company' } as const, {} as Chai
 })
 const folder = atom({ plugin: 'chairman', key: 'folder' } as const, '')
 const engagements = atom({ plugin: 'chairman', key: 'engagements' } as const, [] as ChairmanEngagement[], {
+  shape: 'engagements-2',
+})
+const legacyEngagements = atom({ plugin: 'chairman', key: 'engagements' } as const, [] as ChairmanEngagement[], {
   shape: 'engagements-1',
 })
 
@@ -172,11 +181,12 @@ async function refreshEffort($: StateDollar & LocaleDollar): Promise<string> {
 }
 
 export function migrateEmployee(one: ChairmanEmployee, locale: Locale, fallback?: string): ChairmanEmployee {
-  const { isLead, isHead, ...rest } = one
+  const { isLead, isHead, affiliate, division, office, team, ...rest } = one
   const position: Position | undefined = one.position ?? (isHead === true ? 'divisionHead' : isLead === true ? 'teamLead' : undefined)
   const titleKey = one.titleKey ?? titleOf(one.model, one.effort, fallback)
   return {
     ...rest,
+    ...placeFields(splitPath(one.department)),
     rank: titleText(titleKey, locale),
     ...(titleKey !== undefined ? { titleKey } : {}),
     ...(position !== undefined ? { position } : {}),
@@ -189,6 +199,40 @@ async function carryOver($: StateDollar, locale: Locale): Promise<void> {
   if (old.length === 0) return
   const fallback = await fallbackModel($)
   await update($, staff, () => old.map(one => migrateEmployee(one, locale, fallback)), { lasts: 'transcript' })
+}
+
+async function carryOverEngagements($: StateDollar): Promise<void> {
+  if ((await read($, engagements)).length > 0) return
+  const old = await read($, legacyEngagements)
+  if (old.length === 0) return
+  await update($, engagements, () => old.map(one => ({ ...one })), { lasts: 'transcript' })
+}
+
+function placeFields(place: Place): Pick<ChairmanEmployee, 'affiliate' | 'division' | 'office' | 'team'> {
+  return {
+    ...(place.affiliate !== undefined ? { affiliate: place.affiliate } : {}),
+    division: place.division,
+    ...(place.office !== undefined ? { office: place.office } : {}),
+    ...(place.team !== undefined ? { team: place.team } : {}),
+  }
+}
+
+function staffKeyOfMember(one: ChairmanEmployee): StaffKey | undefined {
+  return staffKeyOfPlace(placeOf(one))
+}
+
+async function staffPath($: StateDollar, key: StaffKey, locale: Locale): Promise<string> {
+  const member = (await read($, staff)).find(one => isActive(one) && staffKeyOfMember(one) === key)
+  if (member !== undefined) return member.department
+  const counted = Object.keys(await read($, hired)).find(path => staffKeyOfPlace(splitPath(path)) === key)
+  return counted ?? stringsOf(locale).staffNames[key]
+}
+
+async function clearReviews($: StateDollar, text: string): Promise<void> {
+  const list = await read($, engagements)
+  const hits = new Set(list.filter(one => one.review === 'pending' && mentionsEngagement(text, one.seq, one.partner)).map(one => one.id))
+  if (hits.size === 0) return
+  await update($, engagements, items => items.map(one => (hits.has(one.id) ? { ...one, review: 'done' as const } : one)), { lasts: 'transcript' })
 }
 
 async function officeOf($: StateDollar, locale: Locale): Promise<ChairmanOffice> {
@@ -276,9 +320,7 @@ async function isInternLoop($: StateDollar, agentId: string): Promise<boolean> {
 
 function leadsUnit(list: readonly ChairmanEmployee[], one: ChairmanEmployee, inheritModel?: string): boolean {
   if (designatedOf(one) !== undefined) return true
-  const place = placeOf(one)
-  if (leaderOf(list, pathOf(one), inheritModel)?.id === one.id) return true
-  return place.team !== undefined && leaderOf(list, place.division, inheritModel)?.id === one.id
+  return scopesOf(placeOf(one)).some(scope => leaderOf(list, scope, inheritModel)?.id === one.id)
 }
 
 async function isNonLead($: StateDollar, agentId: string): Promise<boolean> {
@@ -301,7 +343,7 @@ async function addendumOf($: StateDollar, id: string, locale: Locale): Promise<s
     ...(inheritModel !== undefined ? { mainModel: inheritModel } : {}),
   }
   const position = positionsOf(office).get(one.id)
-  if (position !== undefined) return spawnAddendum(locale, { unit: position === 'teamLead' ? pathOf(one) : placeOf(one).division, position })
+  if (position !== undefined) return spawnAddendum(locale, { unit: positionUnit(position, one), position })
   if (isFallbackDepartment(one.department) || !leadsUnit(list, one, inheritModel)) return spawnAddendum(locale)
   return spawnAddendum(locale, { unit: pathOf(one), solo: true })
 }
@@ -443,7 +485,12 @@ async function openPane($: Pick<CoreEngineInterface, 'ui'>, locale: Locale, full
 }
 
 async function setEngagement($: StateDollar, id: string, status: ChairmanEngagementStatus): Promise<void> {
-  await update($, engagements, list => list.map(one => (one.id === id && one.status !== 'terminated' ? { ...one, status } : one)), { lasts: 'transcript' })
+  await update(
+    $,
+    engagements,
+    list => list.map(one => (one.id === id && one.status !== 'terminated' ? { ...one, status, ...(status === 'delivered' ? { review: 'pending' as const } : {}) } : one)),
+    { lasts: 'transcript' },
+  )
 }
 
 async function addEngagement($: StateDollar, engagement: Omit<ChairmanEngagement, 'seq'>): Promise<void> {
@@ -609,12 +656,10 @@ async function disbandCommand($: AgentDollar, locale: Locale, verb: string, word
   await update($, hired, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
   await update($, fired, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
   await update($, interns, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
-  const isTop = splitPath(unit.path).team === undefined
   await update(
     $,
     reports,
-    items =>
-      items.filter(one => one.partner !== undefined || (isTop ? splitPath(one.department).division !== unit.path : one.department !== unit.path)),
+    items => items.filter(one => one.partner !== undefined || !withinPath(joinPath(splitPath(one.department)), unit.path)),
     { lasts: 'transcript' },
   )
   const reply: Reply = { text: s.disbandReply(unit.path, regular.length, stopped) }
@@ -669,14 +714,12 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
         const id = `demo-${i + 1}`
         const name = pickName(id, used, s.names)
         used.add(name)
-        const place = splitPath(path)
         const titleKey = titleOf(model, effort)
         return {
           id,
           name,
           department: path,
-          division: place.division,
-          ...(place.team !== undefined ? { team: place.team } : {}),
+          ...placeFields(splitPath(path)),
           task: s.demo.tasks[i] ?? '',
           rank: titleText(titleKey, locale),
           years: yearsOf(effort, locale),
@@ -774,6 +817,7 @@ export const register: Register = (on, options) => {
     await update($, folder, () => e.cwd)
     try {
       await carryOver($, locale)
+      await carryOverEngagements($)
       await refreshEffort($)
     } catch {}
     offerTools($)
@@ -954,8 +998,7 @@ export const register: Register = (on, options) => {
               id,
               name: pickName(id, usedNames(others), pool),
               department,
-              division: place.division,
-              ...(place.team !== undefined ? { team: place.team } : {}),
+              ...placeFields(place),
               task: parsed.task,
               rank: titleText(titleKey, locale),
               years: yearsOf(e.effort, locale),
@@ -976,6 +1019,7 @@ export const register: Register = (on, options) => {
         if (asIntern) await update($, interns, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
         else await update($, hired, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
         isHire = true
+        if (staffKeyOfPlace(place) === 'audit') await clearReviews($, description)
         await ensureBlink($)
       }
     } catch {}
@@ -1060,6 +1104,10 @@ export const register: Register = (on, options) => {
     if (spec === undefined) return { deny: s.partnerUnknown(String(input.partner ?? '')) }
     const caller = (e as unknown as { agentId?: string }).agentId
     if (caller !== undefined && (await isInternLoop($, caller))) return { deny: s.internNoHire }
+    const locale = await localeOf($)
+    const list = await read($, staff)
+    const buyer = caller === undefined ? undefined : list.find(one => one.agentId === caller && isActive(one) && !isIntern(one))
+    if (caller !== undefined && (buyer === undefined || staffKeyOfMember(buyer) !== 'procurement')) return { deny: s.partnerViaProcurement }
     const model = typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : undefined
     const invalid = partnerInputError(task, model)
     if (invalid !== undefined) return { deny: invalid }
@@ -1072,13 +1120,18 @@ export const register: Register = (on, options) => {
       return { deny: `${spec.displayName} (${spec.id}) is not available: ${why}.` }
     }
     const id = input.tool_use_id
-    const department = typeof input.department === 'string' && input.department.trim() !== '' ? input.department.trim() : undefined
+    const department =
+      typeof input.department === 'string' && input.department.trim() !== ''
+        ? input.department.trim()
+        : buyer?.department ?? (await staffPath($, 'procurement', locale))
+    const contact = buyer ?? topOf(list.filter(one => isActive(one) && staffKeyOfMember(one) === 'procurement'), () => false, await fallbackModel($))
     await addEngagement($, {
       id,
       partner: spec.id,
       task,
       status: 'contracted',
-      ...(department !== undefined ? { department } : {}),
+      department,
+      ...(contact?.name !== undefined ? { contact: contact.name } : {}),
       ...(model !== undefined ? { model } : {}),
     })
     let out = ''
@@ -1111,7 +1164,9 @@ export const register: Register = (on, options) => {
       return { result: note, content: [{ type: 'text' as const, text: note }] }
     }
     await finishEngagement($, id, ok)
-    const answer = partnerAnswer(spec, ok, code, out, err)
+    const seq = (await read($, engagements)).find(one => one.id === id)?.seq
+    const delivered = partnerAnswer(spec, ok, code, out, err)
+    const answer = ok && seq !== undefined ? `${delivered}\n\n${reviewNote(await staffPath($, 'audit', locale), seq)}` : delivered
     return { result: answer, content: [{ type: 'text' as const, text: answer }] }
   })
 
@@ -1210,7 +1265,12 @@ export const register: Register = (on, options) => {
     const s = stringsOf(await localeOf($))
     const list = (await read($, staff)).filter(one => isActive(one) && !isIntern(one))
     const working = list.filter(one => one.status === 'working').length
-    const departments = new Set([...Object.keys(await read($, hired)), ...list.map(one => one.department)].map(path => splitPath(path).division)).size
+    const departments = new Set(
+      [...Object.keys(await read($, hired)), ...list.map(one => one.department)].map(path => {
+        const place = splitPath(path)
+        return joinPath({ ...(place.affiliate !== undefined ? { affiliate: place.affiliate } : {}), division: place.division })
+      }),
+    ).size
     const latest = latestReports(await read($, reports), 1)[0]
     const names = partnerNames((await read($, company)).partners)
     const reporter =

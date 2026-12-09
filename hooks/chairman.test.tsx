@@ -483,13 +483,13 @@ test('two-level departments roll up counts and draw team subtrees', KO, async ($
   await hire($, '[개발본부/백엔드팀] API', 'opus', 'high')
   await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium')
   await hire($, '[개발본부/프론트엔드팀] 화면', 'sonnet', 'low')
-  await hire($, '[개발본부/백엔드팀/결제/깊은] 결제', 'haiku', 'low')
+  await hire($, '[개발본부/플랫폼실/결제/깊은] 결제', 'haiku', 'low')
   const text = await status($)
   expect(text).toContain('💻 개발본부 │')
   expect(text).toContain('💻 개발본부 (근무중 0 · 완료 4 · 누적 4명)')
   expect(text).toContain('백엔드팀 (근무중 0 · 완료 2 · 누적 2명)')
   expect(text).toContain('프론트엔드팀 (근무중 0 · 완료 1 · 누적 1명)')
-  expect(text).toContain('백엔드팀/결제/깊은 (근무중 0 · 완료 1 · 누적 1명)')
+  expect(text).toContain('└ 📨 ▸ 플랫폼실\n           └ 📨 결제/깊은 (근무중 0 · 완료 1 · 누적 1명)')
   expect(text).toContain('부서 1')
 })
 
@@ -989,6 +989,7 @@ test('a staff-1 value is carried over to staff-2 with positions and titles mappe
     { id: 'o1', name: '민준', department: '개발본부/백엔드팀', division: '개발본부', team: '백엔드팀', task: 'API', model: 'opus', effort: 'high', rank: '부장', years: '5년차', isLead: true, status: 'done' },
     { id: 'o2', name: '서연', department: '개발본부/프론트엔드팀', division: '개발본부', team: '프론트엔드팀', task: '화면', model: 'sonnet', effort: 'low', rank: '과장', years: '1년차', isHead: true, status: 'done' },
     { id: 'o3', name: '하준', department: '개발본부/프론트엔드팀', division: '개발본부', team: '프론트엔드팀', task: '스타일', effort: 'low', rank: '실장', years: '1년차', status: 'done' },
+    { id: 'o4', name: '지우', department: '개발본부/플랫폼실/결제', division: '개발본부', team: '플랫폼실/결제', task: '정산', model: 'haiku', effort: 'low', rank: '사원', years: '1년차', status: 'done' },
   ]
   const writes: unknown[] = []
   on('state.get', async (_, e, next) => {
@@ -1017,6 +1018,8 @@ test('a staff-1 value is carried over to staff-2 with positions and titles mappe
   expect(stored).toContain('"titleKey":"vp"')
   expect(stored).not.toContain('isLead')
   expect(stored).not.toContain('isHead')
+  expect(stored).toContain('"office":"플랫폼실","team":"결제"')
+  expect(text).toContain('└ ▸ 플랫폼실\n')
 })
 
 test('only a real position holder gets the lead brief; a lone regular a short note; unprefixed work the report format', EN, async ($, on) => {
@@ -1044,4 +1047,108 @@ test('only a real position holder gets the lead brief; a lone regular a short no
   expect(prompts.R3).toContain('You are the Team Lead of Research.')
   expect(prompts.R3).toContain('Hire an intern only when ALL of these hold')
   expect(prompts.R3?.endsWith(REPORT_FORMAT)).toBe(true)
+})
+
+test('partners go through 구매팀: others are refused, the main session files under 구매팀, and 감사실 clears the review', KO, async ($, on) => {
+  engine(on, { installed: ['agy'], result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[QA팀] 회귀', 'sonnet', 'low', { tool_use_id: 'q1' })
+  await spawn($, 'q1')
+  const refused = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: 'x', agentId: 'agent-q1' } as never)
+  expect(refused.deny ?? refused.text).toBe(STRINGS.ko.partnerViaProcurement)
+  const stranger = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: 'x', agentId: 'agent-unknown' } as never)
+  expect(stranger.deny ?? stranger.text).toBe(STRINGS.ko.partnerViaProcurement)
+  expect(await status($)).not.toContain('🤝 Antigravity')
+
+  await hire($, '[procurement] 발주', 'sonnet', 'low', { tool_use_id: 'b1' })
+  await spawn($, 'b1')
+  const buyer = /(\S+) \[과장\] 1년차 ● 발주/.exec(await status($))?.[1] ?? ''
+  expect(buyer).not.toBe('')
+  const bought = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: '검토', agentId: 'agent-b1' } as never)
+  expect(bought.deny).toBeUndefined()
+  expect(String(bought.result).endsWith('Have 감사실 review this before use: `[감사실] #p1 …`')).toBe(true)
+  const main = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: '두번째' } as never)
+  expect(String(main.result)).toContain('`[감사실] #p2 …`')
+  let text = await status($)
+  expect(text).toContain(`🤝 협력사 · 담당 ${buyer}`)
+  expect(text).toContain('✓ 검토 (구매팀 발주) 🛂 검수 대기')
+  expect(text).toContain('✓ 두번째 (구매팀 발주) 🛂 검수 대기')
+
+  await hire($, '[감사실] #p1 납품 검수', 'opus', 'high')
+  text = await status($)
+  expect(text).toMatch(/✓ 검토 \(구매팀 발주\)$/m)
+  expect(text).toContain('✓ 두번째 (구매팀 발주) 🛂 검수 대기')
+  await hire($, '[Audit] agy 전체 검수', 'opus', 'high')
+  expect(await status($)).not.toContain('🛂 검수 대기')
+})
+
+test('an engagements-1 value is carried over to engagements-2', KO, async ($, on) => {
+  engine(on)
+  const legacy = [{ id: 'e1', partner: 'codex', department: 'QA팀', task: '교차', status: 'delivered', seq: 1 }]
+  const writes: unknown[] = []
+  on('state.get', async (_, e, next) => {
+    const got = (await next(e)) as unknown as { value: { value?: unknown; version: number } }
+    const address = e as { plugin?: string; key?: string }
+    if (address.plugin === 'chairman' && address.key === 'engagements' && got.value.value === undefined) {
+      return { value: { ...got.value, value: { shape: 'engagements-1', value: legacy } } } as never
+    }
+    return got as never
+  })
+  on('state.set', async (_, e, next) => {
+    const address = e as { plugin?: string; key?: string; value?: unknown }
+    if (address.plugin === 'chairman' && address.key === 'engagements') writes.push(address.value)
+    return next(e)
+  })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  const text = await status($)
+  expect(text).toContain('🤝 Codex')
+  expect(text).toContain('✓ 교차 (QA팀 발주)')
+  expect(text).not.toContain('🛂')
+  expect(JSON.stringify(writes[0])).toContain('engagements-2')
+})
+
+test('the lead paragraph names the office, the affiliate or the coordinator unit', KO, async ($, on) => {
+  const prompts: Record<string, string> = {}
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[@pay/개발본부/플랫폼실/도구팀] CLI', 'sonnet', 'low', { tool_use_id: 'T' })
+  await hire($, '[@pay/개발본부/플랫폼실/인프라팀] CI', 'opus', 'high', { tool_use_id: 'O' })
+  await spawn($, 'O')
+  expect(prompts.O?.startsWith('x\n\n당신은 @pay/개발본부/플랫폼실의 실장입니다')).toBe(true)
+  expect(prompts.O).toContain('.chairman/@pay/개발본부/플랫폼실.md')
+  await hire($, '[@pay/QA팀] (대표) 총괄', 'sonnet', 'low', { tool_use_id: 'P' })
+  await spawn($, 'P')
+  expect(prompts.P?.startsWith('x\n\n당신은 @pay의 대표입니다')).toBe(true)
+  await hire($, '[기획팀] (총괄) 조율', 'opus', 'high', { tool_use_id: 'C' })
+  await spawn($, 'C')
+  expect(prompts.C?.startsWith('x\n\n당신은 기획팀의 총괄입니다')).toBe(true)
+  const text = await status($)
+  expect(text).toContain('▸ 플랫폼실 · 실장 ')
+  expect(text).toContain('🏢 pay · 대표 ')
+})
+
+test('a whole affiliate asks before it is disbanded, and fire reaches an affiliate by its prefix', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[@pay/개발본부/백엔드팀] API', 'opus', 'high')
+  await hire($, '[계열사:pay/QA팀] 회귀', 'sonnet', 'low')
+  await hire($, '[@shop/디자인팀] 시안', 'sonnet', 'low')
+  const before = await status($)
+  expect(before).toContain('╞═ 📨 🏢 pay · 대표 ')
+  expect(before).toContain('╞═ 📨 🏢 shop ═╡')
+  const ask = await $.command.run({ ...RUN, args: '폭파 @pay' })
+  expect(ask.text).toContain('/chairman 폭파 @pay 확인')
+  expect(await status($)).toContain('🏢 pay')
+  const yes = await $.command.run({ ...RUN, args: '폭파 @pay 확인' })
+  expect(yes.text).toBe('💥 @pay 폭파! 직원 2명 해고')
+  const after = await status($)
+  expect(after).not.toContain('🏢 pay')
+  expect(after).toContain('🏢 shop')
+  const fired = await $.command.run({ ...RUN, args: 'fire 계열사: shop' })
+  expect(fired.text).toContain('🔥 1명 해고')
+  expect(await status($)).toContain('🎨 디자인팀 (근무중 0 · 완료 0 · 누적 1명 · 해고 1)')
 })

@@ -1,5 +1,5 @@
 import type { ChairmanEmployee } from '../types'
-import { placeOf, splitPath } from './chart'
+import { joinPath, placeOf, scopesOf, splitPath, withinPath } from './chart'
 
 export const FIRE_VERBS: ReadonlySet<string> = new Set(['fire', '해고', '解雇', '开除'])
 export const DISBAND_VERBS: ReadonlySet<string> = new Set(['disband', '폭파', '解散'])
@@ -18,16 +18,12 @@ function norm(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-function joinPlace(place: { division: string; team?: string }): string {
-  return place.team === undefined ? place.division : `${place.division}/${place.team}`
-}
-
 export function pathOf(one: ChairmanEmployee): string {
-  return joinPlace(placeOf(one))
+  return joinPath(placeOf(one))
 }
 
 function normPath(text: string): string {
-  return norm(joinPlace(splitPath(text)))
+  return norm(joinPath(splitPath(text)))
 }
 
 export function isActive(one: ChairmanEmployee): boolean {
@@ -35,7 +31,7 @@ export function isActive(one: ChairmanEmployee): boolean {
 }
 
 function inUnit(one: ChairmanEmployee, path: string): boolean {
-  return norm(pathOf(one)) === path || norm(placeOf(one).division) === path
+  return withinPath(norm(pathOf(one)), path)
 }
 
 export function matchFire(staff: readonly ChairmanEmployee[], target: string): Match {
@@ -69,34 +65,20 @@ export function matchUnit(
   const wanted = normPath(target)
   if (wanted === '') return { kind: 'none' }
   const known = new Set<string>()
-  for (const one of staff) {
-    known.add(pathOf(one))
-    known.add(placeOf(one).division)
-  }
-  for (const record of counts) {
-    for (const key of Object.keys(record)) {
-      const place = splitPath(key)
-      known.add(joinPlace(place))
-      known.add(place.division)
-    }
-  }
+  for (const one of staff) for (const scope of scopesOf(placeOf(one))) known.add(scope)
+  for (const record of counts) for (const key of Object.keys(record)) for (const scope of scopesOf(splitPath(key))) known.add(scope)
   const path = [...known].find(one => norm(one) === wanted)
   if (path === undefined) return { kind: 'none' }
-  const isTop = splitPath(path).team === undefined
-  const isDivision = isTop && [...known].some(one => one.startsWith(`${path}/`))
-  const members = staff.filter(one =>
-    isActive(one) && (isTop ? placeOf(one).division === path : pathOf(one) === path),
-  )
+  const isAffiliate = path.startsWith('@') && !path.includes('/')
+  const isDivision = isAffiliate || [...known].some(one => one.startsWith(`${path}/`))
+  const members = staff.filter(one => isActive(one) && withinPath(pathOf(one), path))
   return { kind: 'unit', path, isDivision, members }
 }
 
 export function withoutUnit(record: Readonly<Record<string, number>>, path: string): Record<string, number> {
-  const isTop = splitPath(path).team === undefined
   const out: Record<string, number> = {}
   for (const [key, value] of Object.entries(record)) {
-    const keyPath = joinPlace(splitPath(key))
-    const gone = keyPath === path || (isTop && splitPath(key).division === path)
-    if (!gone) out[key] = value
+    if (!withinPath(joinPath(splitPath(key)), path)) out[key] = value
   }
   return out
 }

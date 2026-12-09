@@ -9,7 +9,9 @@ export type ChairmanEmployee = {
   agentId?: string
   name?: string
   department: string
+  affiliate?: string
   division?: string
+  office?: string
   team?: string
   task: string
   model?: string
@@ -32,6 +34,8 @@ export type ChairmanEmployee = {
 
 export type ChairmanEngagementStatus = 'contracted' | 'working' | 'delivered' | 'failed' | 'terminated'
 
+export type ChairmanReview = 'pending' | 'done'
+
 export type ChairmanEngagement = {
   id: string
   partner: string
@@ -39,6 +43,8 @@ export type ChairmanEngagement = {
   task: string
   model?: string
   status: ChairmanEngagementStatus
+  contact?: string
+  review?: ChairmanReview
   seq: number
   demo?: boolean
 }

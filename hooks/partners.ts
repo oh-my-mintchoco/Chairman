@@ -145,3 +145,13 @@ export function detectPartnerCommand(registry: readonly PartnerSpec[], command: 
   }
   return undefined
 }
+
+export function reviewNote(audit: string, seq: number): string {
+  return `Have ${audit} review this before use: \`[${audit}] #p${seq} …\``
+}
+
+export function mentionsEngagement(text: string, seq: number, partner: string): boolean {
+  if (new RegExp(`#p${seq}(?![0-9])`, 'i').test(text)) return true
+  const id = partner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|[^A-Za-z0-9_-])${id}(?![A-Za-z0-9_-])`, 'i').test(text)
+}

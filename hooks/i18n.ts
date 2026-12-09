@@ -16,6 +16,10 @@ export type TitleKey = 'associate' | 'senior-associate' | 'manager' | 'senior-ma
 
 export type Position = 'affiliateCeo' | 'divisionHead' | 'officeHead' | 'teamLead' | 'coordinator'
 
+export type StaffKey = 'planning' | 'hr' | 'audit' | 'shared' | 'rnd' | 'procurement'
+
+export const STAFF_KEYS: readonly StaffKey[] = ['planning', 'hr', 'audit', 'shared', 'rnd', 'procurement']
+
 export type Strings = {
   languageName: string
   modeName: string
@@ -64,7 +68,13 @@ export type Strings = {
   autoTurnedOff: string
   reminderAutoOn: string
   reminderAutoOff: string
-  divisionExample: { division: string; teams: readonly [string, string] }
+  divisionExample: { division: string; teams: readonly [string, string]; office: string }
+  staffNames: Readonly<Record<StaffKey, string>>
+  staffShort: Readonly<Record<StaffKey, string>>
+  staffHeading: string
+  partnerContact: (name: string) => string
+  reviewPending: string
+  partnerViaProcurement: string
   firedCount: (n: number) => string
   firedReply: (who: string, n: number, stopped: number, pending: number) => string
   fireNone: (target: string) => string
@@ -202,7 +212,13 @@ const EN: Strings = {
   reminderAutoOn:
     ' [Auto ON] Drive follow-up work yourself within the user\'s goal (QA after development, fixes, docs, then the next valuable steps), keep a short Backlog in your replies, stop for decisions only the user can make, and ask before push, deploy, publish, delete, force operations or spending money.',
   reminderAutoOff: ' [Auto OFF] Act only on explicit instructions; suggest follow-ups instead of assigning them.',
-  divisionExample: { division: 'Engineering', teams: ['Backend', 'Frontend'] },
+  divisionExample: { division: 'Engineering', teams: ['Backend', 'Frontend'], office: 'Platform' },
+  staffNames: { planning: 'Planning', hr: 'HR', audit: 'Audit', shared: 'Shared Services', rnd: 'R&D Center', procurement: 'Procurement' },
+  staffShort: { planning: 'Plan', hr: 'HR', audit: 'Audit', shared: 'Shared', rnd: 'R&D', procurement: 'Buy' },
+  staffHeading: 'Staff',
+  partnerContact: name => `contact ${name}`,
+  reviewPending: '🛂 review pending',
+  partnerViaProcurement: 'Only Procurement engages partners. If you need one, say so in your report; the Chairman orders it through Procurement.',
   firedCount: n => `fired ${n}`,
   firedReply: (who, n, stopped, pending) =>
     `🔥 Fired ${n}: ${who}.${stopped > 0 ? ` Stopped ${stopped} at work.` : ''}${pending > 0 ? ` ${pending} still running; the Chairman was told to stop them.` : ''}`,
@@ -337,7 +353,13 @@ const KO: Strings = {
   reminderAutoOn:
     ' [자율 지시 ON] 사용자의 목표 범위 안에서 후속 작업을 스스로 지시하세요(개발 후 QA, 수정, 문서, 그다음 가치 있는 작업). 답변에 짧은 백로그를 유지하고, 사용자만 내릴 수 있는 결정이 필요하면 멈추고 보고하며, push·배포·공개·삭제·강제 작업·비용 지출은 먼저 사용자에게 물으세요.',
   reminderAutoOff: ' [자율 지시 OFF] 명시적인 지시만 수행하고, 후속 작업은 지시하지 말고 제안만 하세요.',
-  divisionExample: { division: '개발본부', teams: ['백엔드팀', '프론트엔드팀'] },
+  divisionExample: { division: '개발본부', teams: ['백엔드팀', '프론트엔드팀'], office: '플랫폼실' },
+  staffNames: { planning: '기획팀', hr: '인사팀', audit: '감사실', shared: '공유센터', rnd: 'R&D센터', procurement: '구매팀' },
+  staffShort: { planning: '기획', hr: '인사', audit: '감사', shared: '공유', rnd: 'R&D', procurement: '구매' },
+  staffHeading: '스태프',
+  partnerContact: name => `담당 ${name}`,
+  reviewPending: '🛂 검수 대기',
+  partnerViaProcurement: '협력사 발주는 구매팀만 합니다. 필요하면 보고에 적어 사장에게 요청하세요. 사장이 구매팀을 통해 발주합니다.',
   firedCount: n => `해고 ${n}`,
   firedReply: (who, n, stopped, pending) =>
     `🔥 ${n}명 해고: ${who}.${stopped > 0 ? ` 근무중 ${stopped}명 중단.` : ''}${pending > 0 ? ` ${pending}명은 아직 실행 중이라 사장에게 중단을 지시했습니다.` : ''}`,
@@ -474,7 +496,13 @@ const JA: Strings = {
   reminderAutoOn:
     ' [自律指示 ON] ユーザーの目標の範囲内で後続の仕事を自分から指示してください(開発後の QA、修正、ドキュメント、その次に価値のある仕事)。返答には短いバックログを載せ、ユーザーにしか下せない判断が必要なら止めて報告し、push・デプロイ・公開・削除・強制操作・費用の発生は先にユーザーに確認してください。',
   reminderAutoOff: ' [自律指示 OFF] 明示的な指示だけを実行し、後続の仕事は指示せず提案にとどめてください。',
-  divisionExample: { division: '開発本部', teams: ['バックエンドチーム', 'フロントエンドチーム'] },
+  divisionExample: { division: '開発本部', teams: ['バックエンドチーム', 'フロントエンドチーム'], office: 'プラットフォーム室' },
+  staffNames: { planning: '企画部', hr: '人事部', audit: '監査室', shared: '共有センター', rnd: '研究開発センター', procurement: '購買部' },
+  staffShort: { planning: '企画', hr: '人事', audit: '監査', shared: '共有', rnd: '研究開発', procurement: '購買' },
+  staffHeading: 'スタッフ',
+  partnerContact: name => `担当 ${name}`,
+  reviewPending: '🛂 検収待ち',
+  partnerViaProcurement: '協力会社への発注は購買部だけが行います。必要なら報告に書いて社長に頼んでください。社長が購買部を通して発注します。',
   firedCount: n => `解雇 ${n}`,
   firedReply: (who, n, stopped, pending) =>
     `🔥 ${n}名を解雇: ${who}。${stopped > 0 ? `勤務中の${stopped}名を中断しました。` : ''}${pending > 0 ? `${pending}名はまだ実行中のため、社長に中断を指示しました。` : ''}`,
@@ -610,7 +638,13 @@ const ZH_CN: Strings = {
   reminderAutoOn:
     ' [自主指挥 ON] 在用户目标范围内主动安排后续工作(开发后 QA、修复、文档，再到下一步最有价值的工作)。回复中保留一份简短的待办清单，遇到只有用户才能做的决定就停下来汇报，push、部署、发布、删除、强制操作或花钱之前先问用户。',
   reminderAutoOff: ' [自主指挥 OFF] 只执行明确的指示，后续工作只提建议，不要直接安排。',
-  divisionExample: { division: '研发中心', teams: ['后端组', '前端组'] },
+  divisionExample: { division: '研发本部', teams: ['后端组', '前端组'], office: '平台室' },
+  staffNames: { planning: '企划部', hr: '人事部', audit: '审计室', shared: '共享中心', rnd: '研发中心', procurement: '采购部' },
+  staffShort: { planning: '企划', hr: '人事', audit: '审计', shared: '共享', rnd: '研发', procurement: '采购' },
+  staffHeading: '职能部门',
+  partnerContact: name => `对接 ${name}`,
+  reviewPending: '🛂 待验收',
+  partnerViaProcurement: '只有采购部可以向合作伙伴下单。需要时请写进汇报，向董事长提出；董事长会通过采购部下单。',
   firedCount: n => `开除 ${n}`,
   firedReply: (who, n, stopped, pending) =>
     `🔥 开除 ${n} 人：${who}。${stopped > 0 ? `已中止 ${stopped} 名工作中的员工。` : ''}${pending > 0 ? `${pending} 人仍在运行，已指示董事长中止。` : ''}`,
@@ -761,6 +795,18 @@ export function isFallbackDepartment(department: string): boolean {
   return LOCALES.some(locale => STRINGS[locale].fallbackDepartment.toLowerCase() === key)
 }
 
+function structureSection(s: Strings, unit: string): string {
+  const div = s.divisionExample
+  const n = s.staffNames
+  return `## Structure
+Grow a department into \`[Division/Team]\`, e.g. \`[${unit}] ${s.sampleTask}\`, when more than about 3 work at once or sub-areas differ; keep names for the session.
+| prefix | use |
+| --- | --- |
+| \`[${div.division}/${div.office}/${div.teams[0]}]\` | an office groups teams of a division |
+| \`[@payments-api/${unit}]\` | an affiliate (own product or repo) first; parts past the team fold into it |
+Staff functions report to you, prefixed alone (never under an affiliate): ${n.planning} turns big orders into a task list first · ${n.hr} reviews HR proposals · ${n.audit} is QA/security, cross-checking every division and all partner output · ${n.shared} serves all with infra/docs · ${n.rnd} researches · ${n.procurement} owns partner engagements.`
+}
+
 function positionSection(s: Strings, unit: string): string {
   const p = s.positions
   return `## ${term('Positions', s.positionWord)}
@@ -768,8 +814,10 @@ A title is not a position. Mark one right after the prefix, e.g. \`[${unit}] (${
 | position | marker | picked automatically |
 | --- | --- | --- |
 | ${p.teamLead} | (${p.teamLead}) or (lead) | a team's top regular, when it has 2+ regulars or interns |
+| ${p.officeHead} | (${p.officeHead}) or (office) | an office's top regular, when it has 2+ teams |
 | ${p.divisionHead} | (${p.divisionHead}) or (head) | a division's top regular, when it has 2+ teams |
-| ${p.coordinator} | (${p.coordinator}) or (coordinator) | never; a regular you hire |
+| ${p.affiliateCeo} | (${p.affiliateCeo}) or (president) | an affiliate's top regular, when it has 2+ divisions |
+| ${p.coordinator} | (${p.coordinator}) or (coordinator) | never; a regular you hire, drawn above 2+ affiliates |
 - Only position holders hire interns (small, disposable subtasks), and they decide when; the office refuses other employees' Agent calls. The office appends the standard lead paragraph (intern criteria, handoff note) to a holder's prompt, so do not paste it. If a lead asks you for interns, hire them with \`[${unit}] (intern) <task>\`.`
 }
 
@@ -796,8 +844,8 @@ function partnerSection(s: Strings, auto: boolean, partners: readonly SectionPar
   return `## Partner companies
 Other agent CLIs are partner companies, not employees; their staff have no ${s.rankWord} or ${s.yearsWord}. Available partners:
 ${list}
-- Engage one with the \`mcp__chairman__Partner\` tool (\`{ "partner": "<id>", "task": "...", "department": "<who ordered it>" }\`), or have an employee run its CLI, for a second opinion, a different model family, cross-checking a review, or parallel capacity. Hire employees for the main work.
-- Never trust partner output as is: have an employee (e.g. ${s.departments.qa}) review it first.${auto ? '\n- With autonomous direction on, you may engage partners proactively for cross-checks, within the same hard limits.' : ''}`
+- Engage one with the \`mcp__chairman__Partner\` tool (\`{ "partner": "<id>", "task": "..." }\`) for a second opinion, a different model family, cross-checking a review, or parallel capacity; only you and ${s.staffNames.procurement} members may call it, and yours is filed under ${s.staffNames.procurement}. Hire employees for the main work.
+- Never use partner output unreviewed: hire \`[${s.staffNames.audit}] #p<seq> …\` with the seq its answer gives.${auto ? '\n- With autonomous direction on, you may engage partners proactively for cross-checks, within the same hard limits.' : ''}`
 }
 
 function ladderSection(s: Strings, example: string): string {
@@ -831,8 +879,7 @@ You are the Chairman (${s.ceo}). You never do the work yourself: no editing file
 ## Departments
 ${d.engineering} (implementation), ${d.research} (investigation, reading code, web research), ${d.qa} (tests, review, verification), ${d.docs} (docs, writing), ${d.design} (UI, visuals), ${d.infra} (build, deploy, devops, git). Open a new one when none fits (e.g. ${s.extraDepartments[0]}, ${s.extraDepartments[1]}), named in ${s.languageName} like these. The Agent call's \`description\` MUST start with the department in square brackets and a space, e.g. \`${example}\`; a call without it is filed under ${s.fallbackDepartment}.
 
-## Divisions and teams
-A department can grow into a division with teams: \`[Division/Team]\`, e.g. \`[${unit}] ${s.sampleTask}\` and \`[${div.division}/${div.teams[1]}] ...\`. At most two levels; deeper parts fold into the team name. Split into teams when a department grows (more than about 3 working at once) or covers distinct sub-areas, and keep the names for the whole session.
+${structureSection(s, unit)}
 
 ## Parallel vs sequential work
 Non-conflicting tasks (different files or resources, no ordering dependency) run in parallel, also inside one team: several Agent calls in one message. Conflicting tasks (same files, or one needs another's result) go to one employee in order (continue it with SendMessage) or run one after another.
