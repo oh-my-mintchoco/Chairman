@@ -182,7 +182,7 @@ The office pane draws the company as a building cross-section. The 1F lobby at t
 - **Elevator.** A reporting employee rides the elevator from their floor up to the CEO office and hands over the report. When several report at once they queue, and the roof cell shows the waiting count as `+n`.
 - **Leaving and arriving.** A finished employee leaves work at your next prompt or 10 minutes after finishing, whichever comes first: down the elevator and out the front door. Failed employees leave only at your next prompt, and position holders such as team leads leave last, after everyone in their unit. The room keeps an `off n` counter. Re-engaging an employee brings them back, and a fired employee leaves carrying a 📦.
 - **Folding.** When the building is taller than the pane, quiet floors fold first into one `▸` row, and floors with work or reports stay open. Press a folded floor to open it. If it still does not fit, the middle floors scroll: `▸ 3 more floors above` and `▸ 2 more floors below` rows sit at the ends (press them to scroll), and the floor the elevator is on stays in view.
-- **Small panes.** In narrow or short panes, with a screen reader, or with reduced motion, the pane shows 📨 marks and counters instead of the full building, and the working animation stays frozen with reduced motion or a screen reader.
+- **Small panes.** In narrow or short panes, with a screen reader, or with reduced motion, the pane skips the elevator animation and shows 📨 marks and counters instead. With reduced motion or a screen reader the working animation also stays on its first frame.
 
 ### Team and employee views
 
@@ -295,9 +295,10 @@ Set these in `/config`, under the plugin's options.
 
 ## Changes in 0.4.0
 
-- Redesigned avatars: small 7-column, two-row half-block creatures in the Clawd spirit. Arms and eyes show the state, and the accessory shows the rank tier.
-- New working animation: working employees type in a 4-frame loop in the office pane. It freezes with reduced motion or a screen reader.
-- The building pane layout was reworked.
+- Redesigned avatars: 7-column, two-row half-block creatures in the Clawd spirit. Eyes, arms and color tell working, done, reporting and failed apart. The accessory in the middle of the legs row shows the rank tier (Manager `▾`, Senior Manager and Director `╤`, executives and the CEO `╦`). Interns use a 5-column one-row figure.
+- New: a working animation. Working employees type in a 4-frame loop in the office pane. It freezes on the first frame with reduced motion or a screen reader.
+- The building has a new roof sign, and the elevator shaft now sits inside the building frame. When the CEO office tally does not fit beside the 📨 reports note, it moves to the 3rd row instead of being cut.
+- The Manager accessory is now `▾`. In 0.3 it was `·`.
 
 ## Install
 
