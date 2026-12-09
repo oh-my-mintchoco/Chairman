@@ -14,6 +14,8 @@ type EngineOptions = {
   partnerOutput?: string
   envs?: unknown[]
   prompts?: Record<string, string>
+  drop?: string
+  agentHook?: (e: unknown) => Promise<unknown>
 }
 
 function engine(on: On, options: EngineOptions = {}) {
@@ -30,13 +32,15 @@ function engine(on: On, options: EngineOptions = {}) {
   on('tool.offer', () => ({ isOffered: true }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('tool.call', (_, e, next) => (String(e.tool).startsWith('mcp__') ? next(e) : { result: options.result ?? {} }))
+  on('tool.call', (_, e, next) =>
+    String(e.tool).startsWith('mcp__') ? next(e) : e.tool === 'Agent' && options.agentHook !== undefined ? (options.agentHook(e) as never) : { result: options.result ?? {} },
+  )
   on('agent.spawn', (_, e) => {
     if (options.prompts !== undefined) options.prompts[e.tool_use_id] = e.prompt
     return { model: options.spawnModel ?? 'claude-sonnet-5', agentId: `agent-${e.tool_use_id}` }
   })
   on('agent.report', (_, e) => ({ text: e.text }))
-  on('prompt.submit', (_, e) => ({ text: e.text, ...(e.context !== undefined ? { context: e.context } : {}) }))
+  on('prompt.submit', (_, e) => (options.drop !== undefined && e.text === options.drop ? { drop: 'dropped' } : { text: e.text, ...(e.context !== undefined ? { context: e.context } : {}) }))
   on('agent.call', (_, e) => {
     const input = e.input as { task_id?: string }
     if (e.tool === 'TaskStop' && input.task_id !== undefined) options.stops?.push(input.task_id)
@@ -127,6 +131,12 @@ async function turn($: Engine, turnId: string) {
   await $.turn.start({ text: '', turnId } as never)
 }
 
+async function turnOn($: Engine) {
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  await $.tool.call({ tool: 'mcp__chairman__Brief', plan: 'test plan' } as never)
+  return opened
+}
+
 async function status($: Engine): Promise<string> {
   return (await $.command.run({ ...RUN, args: 'status' })).text ?? ''
 }
@@ -202,7 +212,8 @@ test('English replies, chart, deny reason and system prompt', EN, async ($, on) 
   expect(text).toContain('📨 Reporting: General Affairs')
 
   const usage = await $.command.run({ ...RUN, args: 'what' })
-  expect(usage.text).toContain('Usage: /chairman [on|off|status|auto|partners|demo]')
+  expect(usage.text).toContain('Usage: /chairman [on|off|status|auto|partners|demo|approvals]')
+  expect(usage.text).toContain('/chairman approve|reject <id> [note]')
   expect(usage.text).toContain('/chairman name <company|--auto>')
   const closed = await $.command.run({ ...RUN, args: 'off' })
   expect(closed.text).toBe('Chairman mode is off. This session now does the work itself.')
@@ -251,7 +262,7 @@ test('the main session is refused work while the mode is on', KO, async ($, on) 
   const before = await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(before.deny).toBeUndefined()
 
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const during = await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(during.deny ?? (during.isError ? during.text : undefined)).toContain('사장은 직접 일하지 않습니다')
 
@@ -267,7 +278,7 @@ test('the main session is refused work while the mode is on', KO, async ($, on) 
 test('a subagent keeps working while the mode is on', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
 
   const ran = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' })
   expect(ran.deny).toBeUndefined()
@@ -277,7 +288,7 @@ test('a subagent keeps working while the mode is on', KO, async ($, on) => {
 test('an Agent call hires an employee into its department', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
 
   await hire($, '[개발팀] 로그인 API 구현', 'opus', 'high')
   await $.tool.call({ tool: 'Agent', description: '이름 없는 일', prompt: 'x', model: 'sonnet' })
@@ -297,7 +308,7 @@ test('the Agent call model and effort pass through untouched', KO, async ($, on)
   })
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 어려운 일', 'fable', 'max')
   expect(seen).toEqual([{ model: 'fable', effort: 'max' }])
 })
@@ -305,7 +316,7 @@ test('the Agent call model and effort pass through untouched', KO, async ($, on)
 test('the office pane draws the org chart on every surface', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[QA팀] 회귀 테스트', 'haiku', 'low')
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
@@ -322,7 +333,7 @@ test('Agent calls made while the mode is off are not recorded', KO, async ($, on
   engine(on)
   await start($)
   await hire($, '[개발팀] 예전 일', 'opus', 'high')
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const text = await status($)
   expect(text).toContain('아직 직원이 없습니다')
   expect(text).not.toContain('예전 일')
@@ -331,7 +342,7 @@ test('Agent calls made while the mode is off are not recorded', KO, async ($, on
 test('an employee hired without a model takes the rank of the model it runs on', KO, async ($, on) => {
   engine(on, LAUNCHED)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.tool.call({ tool: 'Agent', description: '[리서치팀] 조사', prompt: 'x', effort: 'low', tool_use_id: 'tu1' } as never)
   await spawn($, 'tu1')
   const text = await status($)
@@ -342,7 +353,7 @@ test('an employee hired without a model takes the rank of the model it runs on',
 test('an employee on a higher model than the chairman is marked as a scout', KO, async ($, on) => {
   engine(on, { spawnModel: 'claude-fable-5' })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 설계', 'fable', 'max', { tool_use_id: 'tu9' })
   await spawn($, 'tu9', 'claude-sonnet-5')
   const text = await status($)
@@ -353,7 +364,7 @@ test('an employee on a higher model than the chairman is marked as a scout', KO,
 test('employees get distinct Korean names that stay put', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   for (let i = 0; i < 6; i++) await hire($, `[개발팀] 일 ${i}`, 'opus', 'high')
   const first = await status($)
   const names = [...first.matchAll(/[├└] (?:📨 )?(\S+) 【상무】 5년차/g)].map(match => match[1])
@@ -370,7 +381,7 @@ test('employees get distinct Korean names that stay put', KO, async ($, on) => {
 test('employees get English names in English', EN, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[Research] Read the code', 'sonnet', 'low')
   expect(await status($)).toMatch(/└ (📨 )?[A-Z][a-z]+ \[Manager\] 1y ✓ Read the code/)
 })
@@ -378,7 +389,7 @@ test('employees get English names in English', EN, async ($, on) => {
 test('a finished employee reports to the chairman until the next prompt', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 로그인 API 구현', 'opus', 'high')
   await hire($, '[QA팀] 회귀 테스트', 'haiku', 'low')
 
@@ -399,7 +410,7 @@ test('a finished employee reports to the chairman until the next prompt', KO, as
 test('a background employee reports through agent.report', KO, async ($, on) => {
   engine(on, { result: { status: 'async_launched', agentId: 'bg-1' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[문서팀] README 정리', 'sonnet', 'medium')
   const working = await status($)
   expect(working).toContain('● README 정리')
@@ -414,7 +425,7 @@ test('a background employee reports through agent.report', KO, async ($, on) => 
 test('the working marker blinks while someone works and stops after', KO, async ($, on) => {
   const clock = engine(on, { result: { status: 'async_launched', agentId: 'bg-2' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 긴 작업', 'opus', 'high')
 
   const ui = await mountPane($, 100, 30)
@@ -441,7 +452,7 @@ test('the pane centers the chart block and opens large', KO, async ($, on) => {
   const opened: unknown[] = []
   engine(on, { opened })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   expect(opened[0]).toMatchObject({ id: 'chairman-office', rows: 400, columns: 400, placement: 'full' })
   await hire($, '[개발팀] 로그인', 'opus', 'high')
   await hire($, '[QA팀] 회귀', 'haiku', 'low')
@@ -479,7 +490,7 @@ test('autonomous direction is on by default and toggles', KO, async ($, on) => {
 test('two-level departments roll up counts and draw team subtrees', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/백엔드팀] API', 'opus', 'high')
   await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium')
   await hire($, '[개발본부/프론트엔드팀] 화면', 'sonnet', 'low')
@@ -497,7 +508,7 @@ test('fire by name, by department, done and all; ambiguity asks', KO, async ($, 
   const stops: string[] = []
   engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 로그인', 'opus', 'high', { tool_use_id: 't1' })
   await spawn($, 't1')
   await hire($, '[QA팀] 회귀', 'haiku', 'low', { tool_use_id: 't2' })
@@ -540,7 +551,7 @@ test('fire all asks first while anyone is working', KO, async ($, on) => {
   const stops: string[] = []
   engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 하나', 'opus', 'high', { tool_use_id: 'a1' })
   await spawn($, 'a1')
   const ask = await $.command.run({ ...RUN, args: '해고 전체' })
@@ -554,12 +565,14 @@ test('fire all asks first while anyone is working', KO, async ($, on) => {
 test('an ambiguous name lists the matches and fires nobody', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 하나', 'opus', 'high')
   await hire($, '[QA팀] 둘', 'opus', 'high')
   const reply = await $.command.run({ ...RUN, args: 'fire 개발팀/없는이름' })
   expect(reply.text).toContain('해당하는 직원이 없습니다')
-  const both = await $.command.run({ ...RUN, args: 'fire all' })
+  const ask = await $.command.run({ ...RUN, args: 'fire all' })
+  expect(ask.text).toContain('/chairman fire all 확인')
+  const both = await $.command.run({ ...RUN, args: 'fire all 확인' })
   expect(both.text).toContain('🔥 2명 해고')
 })
 
@@ -567,7 +580,7 @@ test('disband asks first for working or whole divisions, and removes the unit', 
   const stops: string[] = []
   engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/백엔드팀] API', 'opus', 'high', { tool_use_id: 'd1' })
   await spawn($, 'd1')
   await hire($, '[개발본부/프론트엔드팀] 화면', 'sonnet', 'low', { tool_use_id: 'd2' })
@@ -601,7 +614,7 @@ test('the Partner tool runs the partner CLI with argv and returns a string', KO,
   const spawned: string[][] = []
   engine(on, { installed: ['agy'], spawned, partnerOutput: 'looks good' })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const allowed = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: 'review "a; rm -rf /" safely', department: 'QA팀' } as never)
   expect(allowed.deny).toBeUndefined()
   expect(typeof allowed.result).toBe('string')
@@ -621,10 +634,15 @@ test('the Partner tool runs the partner CLI with argv and returns a string', KO,
 test('a partner CLI run from a subagent Bash call is tracked, and fire terminates the partner', KO, async ($, on) => {
   engine(on, { installed: ['agy'], result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[QA팀] 교차 검증', 'sonnet', 'low', { tool_use_id: 'q1' })
   await spawn($, 'q1')
-  await $.tool.call({ tool: 'Bash', command: 'agy -p "check this"', agentId: 'agent-q1' } as never)
+  const refused = await $.tool.call({ tool: 'Bash', command: 'agy -p "check this"', agentId: 'agent-q1' } as never)
+  expect(refused.deny).toBe(STRINGS.ko.partnerViaProcurement)
+  expect(await status($)).not.toContain('🤝 Antigravity')
+  await hire($, '[구매팀] 발주', 'sonnet', 'low', { tool_use_id: 'b1' })
+  await spawn($, 'b1')
+  await $.tool.call({ tool: 'Bash', command: 'agy -p "check this"', agentId: 'agent-b1' } as never)
   expect(await status($)).toContain('🤝 Antigravity')
 
   const partners = await $.command.run({ ...RUN, args: 'partners' })
@@ -661,7 +679,7 @@ test('a lead hires interns from its own loop; they linger, vanish and are counte
   const stops: string[] = []
   const clock = engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
   await spawn($, 'L')
   await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'M' })
@@ -700,7 +718,7 @@ test('a lead hires interns from its own loop; they linger, vanish and are counte
 test('the Chairman can hire an intern itself with the (인턴) marker', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[QA팀] (인턴) 로그 정리', 'haiku', 'low')
   const text = await status($)
   expect(text).toContain('↳ 인턴')
@@ -711,7 +729,7 @@ test('the Chairman can hire an intern itself with the (인턴) marker', KO, asyn
 test('SendMessage re-engages an employee: back to working with a counter', KO, async ($, on) => {
   engine(on, { result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 로그인', 'opus', 'high', { tool_use_id: 'r1' })
   await spawn($, 'r1')
   await report($, 'agent-r1')
@@ -729,7 +747,7 @@ test('SendMessage re-engages an employee: back to working with a counter', KO, a
 test('the company is named after the folder, then by the Company tool, and the user wins', KO, async ($, on) => {
   engine(on, { installed: ['agy'] })
   await start($, '/Users/someone/payments-app')
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   expect(await status($)).toContain('🏢 Payments App 주식회사')
 
   const named = await $.tool.call({ tool: 'mcp__chairman__Company', name: '페이플로우', partners: { agy: '원장 연구소' } } as never)
@@ -756,7 +774,7 @@ test('the company is named after the folder, then by the Company tool, and the u
 test('only engine continuations count autonomous cycles; a typed command resets them', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const first = await $.prompt.submit(submit('작업 알림', 'task-notification'))
   expect(JSON.stringify(first)).toContain('자율 후속 1회째(최대 5회)')
   await turn($, 'c1')
@@ -777,7 +795,7 @@ test('only engine continuations count autonomous cycles; a typed command resets 
 test('five employees finishing in one turn count one autonomous cycle', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.prompt.submit(submit('일 해'))
   await turn($, 'u1')
   const notes: string[] = []
@@ -809,7 +827,7 @@ test('the Partner and Company tools are hidden and refused while the mode is off
   const named = await $.tool.call({ tool: 'mcp__chairman__Company', name: '몰래' } as never)
   expect(named.deny ?? named.text).toContain('Chairman mode is off')
   expect(spawned).toEqual([])
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   expect((await offer('mcp__chairman__Partner')).isOffered).toBe(true)
   expect(await status($)).not.toContain('몰래')
 })
@@ -817,7 +835,7 @@ test('the Partner and Company tools are hidden and refused while the mode is off
 test('only leads and heads hire interns; another employee is told to ask its lead', KO, async ($, on) => {
   engine(on, { result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
   await spawn($, 'L')
   await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'M' })
@@ -835,7 +853,7 @@ test('only leads and heads hire interns; another employee is told to ask its lea
 test('an unmarked lead is the top rank, with inherit ranked as the main model', KO, async ($, on) => {
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: '' })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[QA팀] 회귀', 'sonnet', 'low', { tool_use_id: 'S' })
   await spawn($, 'S', 'claude-haiku-4')
   await $.tool.call({ tool: 'Agent', description: '[QA팀] 검토', prompt: 'x', tool_use_id: 'U' } as never)
@@ -849,7 +867,7 @@ test('an unmarked lead is the top rank, with inherit ranked as the main model', 
 test('disbanding a partner with working contracts asks first', KO, async ($, on) => {
   engine(on, { installed: ['agy'] })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.command.run({ ...RUN, args: 'demo' })
   const ask = await $.command.run({ ...RUN, args: '폭파 codex' })
   expect(ask.text).toContain('/chairman 폭파 codex 확인')
@@ -862,7 +880,7 @@ test('disbanding a partner with working contracts asks first', KO, async ($, on)
 test('/chairman partners says why an auto-approving partner is gated', { options: { language: 'en' } }, async ($, on) => {
   engine(on, { installed: ['opencode'] })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const listed = await $.command.run({ ...RUN, args: 'partners' })
   expect(listed.text).toMatch(/OpenCode \(opencode, opencode\): unsafe by default \(.+\): add it to the partnerUnattended option/)
   const refused = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'opencode', task: 'x' } as never)
@@ -873,7 +891,7 @@ test('goose runs with GOOSE_MODE=approve unless unattended', KO, async ($, on) =
   const envs: unknown[] = []
   engine(on, { installed: ['goose'], envs })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'goose', task: 'x' } as never)
   expect(envs).toEqual([{ GOOSE_MODE: 'approve' }])
 })
@@ -882,7 +900,7 @@ test('a missing effort falls through the call, the definition, the session, then
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: 'claude-opus-5-5' })
   on('agent.list', () => ({ value: [{ id: 'agent-D', effort: 'max' }] }) as never)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 콜', 'opus', 'high', { tool_use_id: 'C' })
   await $.tool.call({ tool: 'Agent', description: '[개발팀] 정의', prompt: 'x', model: 'opus', tool_use_id: 'D' } as never)
   expect(await status($)).toContain('【부장】 신입 ● 정의')
@@ -898,7 +916,7 @@ test('the session effort comes from CLAUDE_EFFORT, then the effortLevel setting'
   engine(on, { result: { status: 'async_launched', agentId: 'x' } })
   mock.env(on, { CLAUDE_EFFORT: 'xhigh' })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.tool.call({ tool: 'Agent', description: '[개발팀] 환경', prompt: 'x', model: 'sonnet', tool_use_id: 'E' } as never)
   expect(await status($)).toContain('[차장] 신입 ● 환경')
 })
@@ -907,7 +925,7 @@ test('the effortLevel setting stands in when CLAUDE_EFFORT is absent', KO, async
   engine(on, { result: { status: 'async_launched', agentId: 'x' } })
   on('settings.read', () => ({ value: { effortLevel: 'high' } }))
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.tool.call({ tool: 'Agent', description: '[개발팀] 설정', prompt: 'x', model: 'haiku', tool_use_id: 'S' } as never)
   expect(await status($)).toContain('[대리] 신입 ● 설정')
 })
@@ -915,7 +933,7 @@ test('the effortLevel setting stands in when CLAUDE_EFFORT is absent', KO, async
 test('inherit resolves through the parent model, and an unknown model shows 미정', KO, async ($, on) => {
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: '' })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await $.tool.call({ tool: 'Agent', description: '[리서치팀] 조사', prompt: 'x', effort: 'high', tool_use_id: 'i1' } as never)
   expect(await status($)).toContain('[미정] 5년차 ● 조사')
   await spawn($, 'i1', 'claude-fable-5')
@@ -928,7 +946,7 @@ test('the same band with more effort than the chairman is a scout; equal effort 
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: 'claude-opus-5-5' })
   mock.env(on, { CLAUDE_EFFORT: 'high' })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발팀] 같은 급', 'opus', 'high', { tool_use_id: 's1' })
   await spawn($, 's1')
   await hire($, '[개발팀] 더 깊이', 'opus', 'max', { tool_use_id: 's2' })
@@ -942,7 +960,7 @@ test('the same band with more effort than the chairman is a scout; equal effort 
 test('an explicit (본부장) on a 과장 beats the auto pick, and legacy markers still map', KO, async ($, on) => {
   engine(on, { result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/백엔드팀] API', 'opus', 'medium')
   await hire($, '[개발본부/백엔드팀] DB', 'haiku', 'low')
   await hire($, '[개발본부/프론트엔드팀] (본부장) 총괄', 'sonnet', 'low')
@@ -961,7 +979,7 @@ test('the office appends the lead paragraph to a position holder and the report 
   const prompts: Record<string, string> = {}
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
   await spawn($, 'L')
   await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'M' })
@@ -1007,7 +1025,7 @@ test('a staff-1 value is carried over to staff-2 with positions and titles mappe
     return next(e)
   })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const text = await status($)
   expect(text).toContain('민준 【상무】 5년차 · 팀장 ✓ API')
   expect(text).toContain('서연 [과장] 1년차 · 본부장 ✓ 화면')
@@ -1030,7 +1048,7 @@ test('only a real position holder gets the lead brief; a lone regular a short no
   const prompts: Record<string, string> = {}
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[Research] Read the code', 'sonnet', 'low', { tool_use_id: 'R1' })
   await spawn($, 'R1')
   await hire($, '[Research] Compare libraries', 'haiku', 'low', { tool_use_id: 'R2' })
@@ -1056,7 +1074,7 @@ test('only a real position holder gets the lead brief; a lone regular a short no
 test('partners go through 구매팀: others are refused, the main session files under 구매팀, and 감사실 clears the review', KO, async ($, on) => {
   engine(on, { installed: ['agy'], result: { status: 'async_launched', agentId: 'x' } })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[QA팀] 회귀', 'sonnet', 'low', { tool_use_id: 'q1' })
   await spawn($, 'q1')
   const refused = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: 'x', agentId: 'agent-q1' } as never)
@@ -1105,7 +1123,7 @@ test('an engagements-1 value is carried over to engagements-2', KO, async ($, on
     return next(e)
   })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   const text = await status($)
   expect(text).toContain('🤝 Codex')
   expect(text).toContain('✓ 교차 (QA팀 발주)')
@@ -1117,7 +1135,7 @@ test('the lead paragraph names the office, the affiliate or the coordinator unit
   const prompts: Record<string, string> = {}
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[@pay/개발본부/플랫폼실/도구팀] CLI', 'sonnet', 'low', { tool_use_id: 'T' })
   await hire($, '[@pay/개발본부/플랫폼실/인프라팀] CI', 'opus', 'high', { tool_use_id: 'O' })
   await spawn($, 'O')
@@ -1144,7 +1162,7 @@ test('an office head hires interns into its own office, and the office path fire
   const prompts: Record<string, string> = {}
   engine(on, { result: { status: 'async_launched', agentId: 'x' }, prompts })
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/플랫폼실/도구팀] CLI', 'sonnet', 'low', { tool_use_id: 'T' })
   await hire($, '[개발본부/플랫폼실/인프라팀] CI', 'opus', 'high', { tool_use_id: 'O' })
   await spawn($, 'O')
@@ -1179,7 +1197,7 @@ test('an office head hires interns into its own office, and the office path fire
 test('a whole affiliate asks before it is disbanded, and fire reaches an affiliate by its prefix', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[@pay/개발본부/백엔드팀] API', 'opus', 'high')
   await hire($, '[계열사:pay/QA팀] 회귀', 'sonnet', 'low')
   await hire($, '[@shop/디자인팀] 시안', 'sonnet', 'low')
@@ -1194,7 +1212,9 @@ test('a whole affiliate asks before it is disbanded, and fire reaches an affilia
   const after = await status($)
   expect(after).not.toContain('🏢 pay')
   expect(after).toContain('🏢 shop')
-  const fired = await $.command.run({ ...RUN, args: 'fire 계열사: shop' })
+  const asked = await $.command.run({ ...RUN, args: 'fire 계열사: shop' })
+  expect(asked.text).toContain('/chairman fire 계열사: shop 확인')
+  const fired = await $.command.run({ ...RUN, args: 'fire 계열사: shop 확인' })
   expect(fired.text).toContain('🔥 1명 해고')
   expect(await status($)).toContain('🎨 디자인팀 (근무중 0 · 완료 0 · 누적 1명 · 해고 1)')
 })
@@ -1202,7 +1222,7 @@ test('a whole affiliate asks before it is disbanded, and fire reaches an affilia
 test('a staff unit holds teams in any locale alias and disbands whole or by team', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[감사실/보안팀] 점검', 'sonnet', 'low')
   await hire($, '[Audit/Security] check', 'sonnet', 'low')
   await hire($, '[감사실/보안팀] 재점검', 'sonnet', 'low')
@@ -1235,7 +1255,7 @@ test('a staff unit holds teams in any locale alias and disbands whole or by team
 test('fire and disband tell a team from an office of the same name', KO, async ($, on) => {
   engine(on)
   await start($)
-  await $.command.run({ ...RUN, args: 'on' })
+  await turnOn($)
   await hire($, '[개발본부/플랫폼] 운영', 'sonnet', 'low')
   await hire($, '[개발본부/플랫폼/백엔드팀] API', 'opus', 'high')
   await hire($, '[개발본부/플랫폼/프론트팀] 화면', 'sonnet', 'low')
@@ -1249,4 +1269,418 @@ test('fire and disband tell a team from an office of the same name', KO, async (
   const text = await status($)
   expect(text).not.toContain('▸ 플랫폼')
   expect(text).toContain('플랫폼 (근무중 0 · 완료 0 · 누적 1명 · 해고 1)')
+})
+
+async function approval($: Engine, input: Record<string, unknown>) {
+  return $.tool.call({ tool: 'mcp__chairman__Approval', ...input } as never)
+}
+
+function refusal(ran: { deny?: string; isError?: boolean; text?: string }): string | undefined {
+  return ran.deny ?? (ran.isError === true ? ran.text : undefined)
+}
+
+test('an HR item and a committee item go open → verdict → desk → the user, with checks on the reviewers', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  for (const [id, description, model, effort] of [
+    ['H', '[인사팀] 인사 검토', 'sonnet', 'low'],
+    ['A', '[개발본부/백엔드팀] API', 'opus', 'high'],
+    ['B', '[개발본부/프론트팀] 화면', 'opus', 'high'],
+    ['Q', '[QA팀] 회귀', 'sonnet', 'high'],
+    ['D', '[디자인팀] 시안', 'sonnet', 'low'],
+  ] as const) {
+    await hire($, description, model, effort, { tool_use_id: id })
+    await spawn($, id)
+  }
+  const opened = await approval($, { action: 'open', kind: 'hr', category: 'transfer', subject: 'B를 QA팀으로 전보', proposedBy: 'A' })
+  expect(opened.result).toContain('Opened approval #1 (hr/transfer: B를 QA팀으로 전보)')
+  expect(await status($)).toContain('🧾 인사 검토 #1')
+  const noHr = await approval($, { action: 'verdict', id: 1, verdict: 'approve', reviewers: ['A'] })
+  expect(refusal(noHr)).toContain('인사팀')
+  const hr = await approval($, { action: 'verdict', id: 1, verdict: 'approve', reviewers: ['H'], summary: '문제 없음' })
+  expect(hr.result).toContain('📝 결재 요청 #1 · 인사/전보')
+  expect(hr.result).toContain('의견: 승인 — 문제 없음')
+  expect(hr.result).toContain('/chairman 승인 1 [메모]')
+
+  const committee = await approval($, { action: 'open', kind: 'committee', category: 'deploy', subject: '운영 배포' })
+  expect(committee.result).toContain('#2')
+  const desk = await status($)
+  expect(desk).toContain('📝 결재 대기 #1')
+  expect(desk).toContain('👥 심의 중 #2 배포')
+  const band = await mountBand($)
+  expect((await band.find({ type: 'Text' }))?.text).toMatch(/ · 📝1 · 👥1$/)
+  await band.unmount()
+  const ui = await mountPane($, 120, 40)
+  expect((await paneRows(ui)).slice(0, 3).join('\n')).toContain('👥 심의 중 #2 배포')
+  await ui.unmount()
+
+  expect(refusal(await approval($, { action: 'verdict', id: 2, verdict: 'approve', reviewers: ['A'] }))).toContain('2–4 reviewers')
+  expect(refusal(await approval($, { action: 'verdict', id: 2, verdict: 'approve', reviewers: ['A', 'B'] }))).toContain('2 or more divisions')
+  expect(refusal(await approval($, { action: 'verdict', id: 2, verdict: 'approve', reviewers: ['A', 'D'] }))).toContain('차장 or above')
+  expect(refusal(await approval($, { action: 'verdict', id: 2, verdict: 'approve', reviewers: ['A', '없는사람'] }))).toContain('없는사람')
+  expect(await status($)).toContain('👥 심의 중 #2 배포')
+  const split = await approval($, { action: 'verdict', id: 2, verdict: 'split', reviewers: ['A', 'Q'], summary: '롤백 계획 필요' })
+  expect(split.result).toContain('의견: 의견 갈림 — 롤백 계획 필요')
+
+  const listed = await $.command.run({ ...RUN, args: '결재함' })
+  expect(listed.text).toContain('#1 인사/전보 · 결재 대기 — B를 QA팀으로 전보')
+  expect(listed.text).toContain('#2 심의위원회/배포 · 결재 대기 — 운영 배포')
+
+  const yes = await $.command.run({ ...RUN, args: '승인 #1 좋습니다' })
+  expect(yes.text).toBe('✅ #1 승인했습니다.')
+  expect(yes.context).toEqual(['Approval #1 (hr/transfer: B를 QA팀으로 전보) approved by the user: 좋습니다. Proceed.'])
+  const no = await $.command.run({ ...RUN, args: 'reject 2' })
+  expect(no.text).toBe('⛔ #2 반려했습니다.')
+  expect(no.context?.[0]).toContain('Approval #2 (committee/deploy: 운영 배포) rejected by the user. Do not proceed')
+  expect((await $.command.run({ ...RUN, args: 'approve 2' })).text).toBe('#2은(는) 이미 반려 상태입니다.')
+  expect((await $.command.run({ ...RUN, args: 'approve 9' })).text).toContain('결재 9번이 없습니다')
+  expect((await $.command.run({ ...RUN, args: 'approvals' })).text).toBe('열린 결재가 없습니다.')
+  const after = await status($)
+  expect(after).not.toContain('📝 결재 대기')
+  expect(after).not.toContain('👥 심의 중')
+
+  const third = await approval($, { action: 'open', kind: 'committee', category: 'publish', subject: 'npm 배포' })
+  expect(third.result).toContain('#3')
+  expect((await approval($, { action: 'withdraw', id: 3 })).result).toContain('Withdrew approval #3')
+  expect(refusal(await approval($, { action: 'open', kind: 'boss', subject: 'x' }))).toContain('kind must be one of')
+  const fromEmployee = await $.tool.call({ tool: 'mcp__chairman__Approval', action: 'open', kind: 'hr', subject: 'x', agentId: 'agent-A' } as never)
+  expect(refusal(fromEmployee)).toContain('Only the Chairman')
+})
+
+test('approve and reject take every locale alias, and the list command too', { options: { language: 'ja' } }, async ($, on) => {
+  engine(on)
+  await start($)
+  await turnOn($)
+  const words = ['approve', '승인', '承認', '批准', 'reject', '반려', '却下', '驳回']
+  for (const [i, word] of words.entries()) {
+    await approval($, { action: 'open', kind: 'escalation', subject: `#case-${i}` })
+    await approval($, { action: 'verdict', id: i + 1, verdict: 'approve' })
+    const reply = await $.command.run({ ...RUN, args: `${word} ${i + 1}` })
+    expect(reply.text).toBe(i < 4 ? `✅ #${i + 1} を承認しました。` : `⛔ #${i + 1} を却下しました。`)
+  }
+  await approval($, { action: 'open', kind: 'committee', category: 'force', subject: '強制 push' })
+  for (const word of ['approvals', '결재함', '決裁', '审批']) expect((await $.command.run({ ...RUN, args: word })).text).toContain('#9 審議委員会/強制 · 審査中 — 強制 push')
+  const card = await approval($, { action: 'verdict', id: 9, verdict: 'reject', reviewers: [] })
+  expect(refusal(card)).toContain('0 given')
+})
+
+test('team, intern and parallel caps refuse before any state change; an approved parallel item lasts until the next prompt', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  for (let i = 1; i <= 5; i++) {
+    await hire($, `[개발팀] 일${i}`, 'sonnet', 'low', { tool_use_id: `T${i}` })
+    await spawn($, `T${i}`)
+  }
+  const sixth = await hire($, '[개발팀] 여섯', 'sonnet', 'low', { tool_use_id: 'T6' })
+  expect(sixth.deny).toBe(STRINGS.ko.teamFull('개발팀', 5))
+  const full = await status($)
+  expect(full).not.toContain('여섯')
+  expect(full).toContain('누적 5명')
+  await report($, 'agent-T1')
+  expect((await hire($, '[개발팀] 여섯', 'sonnet', 'low', { tool_use_id: 'T6' })).deny).toBeUndefined()
+  await spawn($, 'T6')
+
+  await hire($, '[QA팀] (팀장) 리드', 'opus', 'high', { tool_use_id: 'L' })
+  await spawn($, 'L')
+  for (let i = 1; i <= 3; i++) expect((await hire($, `조사${i}`, 'haiku', 'low', { tool_use_id: `I${i}`, agentId: 'agent-L' })).deny).toBeUndefined()
+  const fourth = await hire($, '조사4', 'haiku', 'low', { tool_use_id: 'I4', agentId: 'agent-L' })
+  expect(fourth.deny).toBe(STRINGS.ko.internsFull(3))
+  expect(await status($)).not.toContain('조사4')
+
+  await hire($, '[디자인팀] 시안', 'opus', 'high', { tool_use_id: 'D1' })
+  await spawn($, 'D1')
+  await hire($, '[디자인팀] 아이콘', 'sonnet', 'low', { tool_use_id: 'D2' })
+  const ninth = await hire($, '[문서팀] README', 'sonnet', 'low', { tool_use_id: 'N' })
+  expect(ninth.deny).toBe(STRINGS.ko.parallelFull(8))
+  expect(await status($)).not.toContain('README')
+
+  const item = await approval($, { action: 'open', kind: 'committee', category: 'parallel', subject: '9명 병렬' })
+  expect(item.result).toContain('#1')
+  await approval($, { action: 'verdict', id: 1, verdict: 'approve', reviewers: ['L', 'D1'] })
+  const yes = await $.command.run({ ...RUN, args: '승인 1' })
+  expect(yes.context?.[0]).toContain('It covers your next turn')
+  await $.prompt.submit(submit('진행해'))
+  await turn($, 't-go')
+  expect((await hire($, '[문서팀] README', 'sonnet', 'low', { tool_use_id: 'N' })).deny).toBeUndefined()
+  await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  await turn($, 't-auto')
+  expect((await hire($, '[문서팀] 예제', 'sonnet', 'low', { tool_use_id: 'N1' })).deny).toBeUndefined()
+  await $.prompt.submit(submit('다음 지시'))
+  expect((await hire($, '[문서팀] 가이드', 'sonnet', 'low', { tool_use_id: 'N2' })).deny).toBe(STRINGS.ko.parallelFull(8))
+})
+
+test('risky employee Bash needs an approved committee item; the main session is untouched', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($, '/work/app')
+  await turnOn($)
+  await hire($, '[인프라팀] 배포', 'opus', 'high', { tool_use_id: 'R' })
+  await spawn($, 'R')
+  await hire($, '[QA팀] 검증', 'opus', 'high', { tool_use_id: 'Q' })
+  await spawn($, 'Q')
+  const bash = (command: string) => $.tool.call({ tool: 'Bash', command, agentId: 'agent-R' } as never)
+  for (const [command, category] of [
+    ['git push --force origin main', 'force'],
+    ['git reset --hard origin/main', 'force'],
+    ['npm publish', 'publish'],
+    ['gh release create v1', 'publish'],
+    ['rm -rf /', 'delete'],
+    ['rm -rf ~', 'delete'],
+    ['rm -rf /work/other', 'delete'],
+  ] as const) {
+    expect((await bash(command)).deny).toBe(STRINGS.ko.riskyBash(category))
+  }
+  for (const command of ['git push origin main', 'rm -rf /work/app/dist', 'npm publish --dry-run']) expect((await bash(command)).deny).toBeUndefined()
+  const main = await $.tool.call({ tool: 'Bash', command: 'npm publish' })
+  expect(main.deny).toBe(STRINGS.ko.denyReason)
+
+  await approval($, { action: 'open', kind: 'committee', category: 'publish', subject: 'v1 공개' })
+  await approval($, { action: 'verdict', id: 1, verdict: 'approve', reviewers: ['R', 'Q'] })
+  expect((await bash('npm publish')).deny).toBe(STRINGS.ko.riskyBash('publish'))
+  await $.command.run({ ...RUN, args: 'approve 1' })
+  expect((await bash('npm publish')).deny).toBeUndefined()
+  await $.prompt.submit(submit('진행해'))
+  expect((await bash('npm publish')).deny).toBeUndefined()
+  await turn($, 't-go')
+  expect((await bash('gh release create v1')).deny).toBeUndefined()
+  expect((await bash('bash -c "npm publish"')).deny).toBeUndefined()
+  expect((await bash('git push -f')).deny).toBe(STRINGS.ko.riskyBash('force'))
+  await $.prompt.submit(submit('다음'))
+  expect((await bash('npm publish')).deny).toBe(STRINGS.ko.riskyBash('publish'))
+  expect((await bash('bash -c "npm publish"')).deny).toBe(STRINGS.ko.riskyBash('publish'))
+})
+
+test('committeeGate prompt turns off the risky-Bash gate and the partner-CLI rule', { options: { language: 'ko', committeeGate: 'prompt' } }, async ($, on) => {
+  engine(on, { installed: ['agy'], result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  await hire($, '[QA팀] 검증', 'sonnet', 'low', { tool_use_id: 'Q' })
+  await spawn($, 'Q')
+  expect((await $.tool.call({ tool: 'Bash', command: 'git push --force', agentId: 'agent-Q' } as never)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'agy -p "check"', agentId: 'agent-Q' } as never)).deny).toBeUndefined()
+  expect(await status($)).toContain('🤝 Antigravity')
+})
+
+test('the 4th call on a #slug is refused and escalated; approval resets it, rejection keeps the block', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  for (let i = 1; i <= 3; i++) expect((await hire($, `[개발본부/백엔드팀] #login-500 수정${i}`, 'sonnet', 'low', { tool_use_id: `F${i}` })).deny).toBeUndefined()
+  await spawn($, 'F1')
+  const fourth = await hire($, '[개발본부/백엔드팀] #login-500 수정4', 'sonnet', 'low', { tool_use_id: 'F4' })
+  expect(fourth.deny).toBe(STRINGS.ko.loopCap('login-500', 1))
+  expect(await status($)).toContain('📝 결재 대기 #1')
+  const message = await $.tool.call({ tool: 'SendMessage', to: 'agent-F1', message: '#login-500 한 번 더' } as never)
+  expect(message.deny).toBe(STRINGS.ko.loopCap('login-500', 1))
+  expect(await status($)).not.toContain('↻1')
+  expect((await hire($, '[감사실] #login-500 검증', 'sonnet', 'low', { tool_use_id: 'AU' })).deny).toBeUndefined()
+  expect((await hire($, '[QA팀] #other 다른 일', 'sonnet', 'low', { tool_use_id: 'O1' })).deny).toBeUndefined()
+
+  const yes = await $.command.run({ ...RUN, args: '승인 1' })
+  expect(yes.context).toEqual(['Approval #1 (escalation: #login-500) approved by the user. Proceed.'])
+  expect((await $.tool.call({ tool: 'SendMessage', to: 'agent-F1', message: '#login-500 한 번 더' } as never)).deny).toBeUndefined()
+  expect((await hire($, '[개발본부/프론트팀] #login-500 수정5', 'sonnet', 'low', { tool_use_id: 'F5' })).deny).toBeUndefined()
+  expect((await hire($, '[개발본부/프론트팀] #LOGIN-500 수정6', 'sonnet', 'low', { tool_use_id: 'F6' })).deny).toBeUndefined()
+  expect((await hire($, '[개발본부/프론트팀] #login-500 수정7', 'sonnet', 'low', { tool_use_id: 'F7' })).deny).toBe(STRINGS.ko.loopCap('login-500', 2))
+  await $.command.run({ ...RUN, args: '반려 2' })
+  expect((await hire($, '[개발본부/프론트팀] #login-500 수정8', 'sonnet', 'low', { tool_use_id: 'F8' })).deny).toBe(STRINGS.ko.loopRejected('login-500'))
+  expect((await $.command.run({ ...RUN, args: 'approvals' })).text).toBe('열린 결재가 없습니다.')
+})
+
+test('the 3rd Chairman hire since the user spoke needs a Brief; interns pass; only a user prompt resets it', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  expect((await hire($, '[개발팀] 하나', 'sonnet', 'low')).deny).toBeUndefined()
+  expect((await hire($, '[개발팀] 둘', 'sonnet', 'low')).deny).toBeUndefined()
+  expect((await hire($, '[개발팀] 셋', 'sonnet', 'low')).deny).toBe(STRINGS.ko.briefFirst)
+  expect(await status($)).not.toContain('셋')
+  expect((await hire($, '[개발팀] (인턴) 조사', 'haiku', 'low')).deny).toBeUndefined()
+  const fromEmployee = await $.tool.call({ tool: 'mcp__chairman__Brief', plan: 'x', agentId: 'agent-1' } as never)
+  expect(refusal(fromEmployee)).toContain('Only the Chairman')
+  expect(refusal(await $.tool.call({ tool: 'mcp__chairman__Brief', plan: ' ' } as never))).toBe('The plan is empty.')
+  const filed = await $.tool.call({ tool: 'mcp__chairman__Brief', plan: '개발팀 3명, sonnet low' } as never)
+  expect(filed.result).toContain('Plan filed')
+  expect((await hire($, '[개발팀] 셋', 'sonnet', 'low')).deny).toBeUndefined()
+  await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect((await hire($, '[QA팀] 넷', 'sonnet', 'low')).deny).toBeUndefined()
+  await $.prompt.submit(submit('/chairman status', 'composer', 'chairman'))
+  expect((await hire($, '[QA팀] 다섯', 'sonnet', 'low')).deny).toBeUndefined()
+  await $.prompt.submit(submit('다음 지시'))
+  expect((await hire($, '[QA팀] 여섯', 'sonnet', 'low')).deny).toBeUndefined()
+  expect((await hire($, '[QA팀] 일곱', 'sonnet', 'low')).deny).toBeUndefined()
+  expect((await hire($, '[문서팀] 여덟', 'sonnet', 'low')).deny).toBe(STRINGS.ko.briefFirst)
+})
+
+test('an overloaded employee gets 🚨 and the Chairman one note', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  await hire($, '[개발팀] 로그인', 'sonnet', 'low', { tool_use_id: 'R' })
+  await spawn($, 'R')
+  for (let i = 0; i < 4; i++) await $.tool.call({ tool: 'SendMessage', to: 'agent-R', message: '더' } as never)
+  expect(await status($)).toMatch(/↻4 🚨 ● 로그인/)
+  const first = await $.prompt.submit(submit('다음'))
+  expect(JSON.stringify(first)).toContain('is overloaded: have it write its handoff note, stop it, hire a fresh employee who starts from the note.')
+  const second = await $.prompt.submit(submit('또'))
+  expect(JSON.stringify(second)).not.toContain('is overloaded')
+
+  await hire($, '[QA팀] 회귀', 'sonnet', 'low', { tool_use_id: 'F' })
+  await spawn($, 'F')
+  await report($, 'agent-F', 'failed')
+  expect(await status($)).not.toMatch(/🚨 ✗ 회귀/)
+  await $.tool.call({ tool: 'SendMessage', to: 'agent-F', message: '다시' } as never)
+  await report($, 'agent-F', 'failed')
+  expect(await status($)).toMatch(/↻1 🚨 ✗ 회귀/)
+  const note = await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect(JSON.stringify(note)).toContain('is overloaded')
+
+  await hire($, '[문서팀] 장문', 'sonnet', 'low', { tool_use_id: 'W' })
+  await spawn($, 'W')
+  const long = Array.from({ length: 61 }, (_, i) => `line ${i}`).join('\n')
+  const short = Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n')
+  await $.agent.report({ agentId: 'agent-W', subagentType: 'general-purpose', provider: { plugin: 'engine' }, status: 'completed', text: short } as never)
+  await $.tool.call({ tool: 'SendMessage', to: 'agent-W', message: '더' } as never)
+  await $.agent.report({ agentId: 'agent-W', subagentType: 'general-purpose', provider: { plugin: 'engine' }, status: 'completed', text: long } as never)
+  await $.agent.report({ agentId: 'agent-W', subagentType: 'general-purpose', provider: { plugin: 'engine' }, status: 'completed', text: long } as never)
+  expect(await status($)).not.toMatch(/🚨 ✓ 장문/)
+  await $.tool.call({ tool: 'SendMessage', to: 'agent-W', message: '더' } as never)
+  await $.agent.report({ agentId: 'agent-W', subagentType: 'general-purpose', provider: { plugin: 'engine' }, status: 'completed', text: long } as never)
+  expect(await status($)).toMatch(/🚨 ✓ 장문/)
+})
+
+test('firing a partner with live contracts asks first', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'demo' })
+  const ask = await $.command.run({ ...RUN, args: '해고 codex' })
+  expect(ask.text).toBe(STRINGS.ko.partnerFireConfirm('Codex', 1, '/chairman 해고 codex 확인'))
+  expect(await status($)).toContain('🤝 Codex')
+  const sure = await $.command.run({ ...RUN, args: '해고 codex 확인' })
+  expect(sure.text).toBe(STRINGS.ko.partnerFired('Codex', 1))
+})
+
+test('a lead picked by title keeps hiring interns after a higher title joins', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  await hire($, '[QA팀] 회귀', 'opus', 'high', { tool_use_id: 'A' })
+  await hire($, '[QA팀] 보조', 'sonnet', 'low', { tool_use_id: 'B' })
+  await spawn($, 'A')
+  await hire($, '[QA팀] 총괄 검증', 'fable', 'max', { tool_use_id: 'C' })
+  await spawn($, 'C')
+  await spawn($, 'B')
+  expect((await hire($, '조사', 'haiku', 'low', { agentId: 'agent-A' })).deny).toBeUndefined()
+  expect((await hire($, '조사2', 'haiku', 'low', { agentId: 'agent-B' })).deny).toBe(STRINGS.ko.nonLeadNoHire)
+})
+
+test('a dropped continuation leaves the cycle counter unarmed', KO, async ($, on) => {
+  engine(on, { drop: 'drop me' })
+  await start($)
+  await turnOn($)
+  await $.prompt.submit(submit('drop me', 'task-notification'))
+  const next = await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect(JSON.stringify(next)).toContain('자율 후속 2회째(최대 5회)')
+})
+
+test('fire asks once a team name falls through to the office of that name', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await turnOn($)
+  await hire($, '[개발본부/플랫폼] 운영', 'sonnet', 'low')
+  await hire($, '[개발본부/플랫폼/백엔드팀] API', 'opus', 'high')
+  expect((await $.command.run({ ...RUN, args: 'fire 개발본부/플랫폼' })).text).toContain('🔥 1명 해고')
+  const ask = await $.command.run({ ...RUN, args: 'fire 개발본부/플랫폼' })
+  expect(ask.text).toContain('/chairman fire 개발본부/플랫폼 확인')
+  expect(await status($)).toContain('API')
+})
+
+test('an office head next to a same-name team gets an office prefix, and its interns land in the office', KO, async ($, on) => {
+  const prompts: Record<string, string> = {}
+  engine(on, { result: LAUNCHED.result, prompts })
+  await start($)
+  await turnOn($)
+  await hire($, '[개발본부/플랫폼] 운영', 'fable', 'max', { tool_use_id: 'X' })
+  await hire($, '[개발본부/플랫폼/백엔드팀] API', 'opus', 'high', { tool_use_id: 'O' })
+  await hire($, '[개발본부/플랫폼/프론트팀] 화면', 'sonnet', 'low', { tool_use_id: 'T' })
+  await spawn($, 'O')
+  expect(prompts.O?.startsWith('x\n\n당신은 개발본부/플랫폼의 실장입니다')).toBe(true)
+  expect(prompts.O).toContain('"[개발본부/플랫폼/*] (인턴) 할 일"')
+  expect(prompts.O).toContain('.chairman/개발본부/플랫폼.office.md')
+  expect((await hire($, '[개발본부/플랫폼/*] (인턴) 조사', 'haiku', 'low', { agentId: 'agent-O' })).deny).toBeUndefined()
+  const text = await status($)
+  expect(text).toMatch(/▸ 플랫폼 · 실장 \S+\n +├ ↳ 인턴 \S+ ● 조사/)
+  expect(text).toContain('플랫폼 (근무중 1 · 완료 0 · 누적 1명)')
+})
+
+test('a staff head shows the staff unit position, in the chart and in its paragraph', KO, async ($, on) => {
+  const prompts: Record<string, string> = {}
+  engine(on, { result: LAUNCHED.result, prompts })
+  await start($)
+  await turnOn($)
+  await hire($, '[인사팀/채용팀] 채용', 'opus', 'high', { tool_use_id: 'H1' })
+  await hire($, '[인사팀/평가팀] 평가', 'sonnet', 'low', { tool_use_id: 'H2' })
+  await spawn($, 'H1')
+  expect(prompts.H1?.startsWith('x\n\n당신은 인사팀의 팀장입니다')).toBe(true)
+  await hire($, '[감사실] 점검', 'opus', 'high', { tool_use_id: 'A1' })
+  await hire($, '[감사실] 재점검', 'sonnet', 'low', { tool_use_id: 'A2' })
+  await spawn($, 'A1')
+  expect(prompts.A1?.startsWith('x\n\n당신은 감사실의 실장입니다')).toBe(true)
+  const ui = await mountPane($, 200, 60)
+  const rows = (await paneRows(ui)).join('\n')
+  expect(rows).toMatch(/【상무】 5년차 · 팀장 ● 채용/)
+  expect(rows).toMatch(/【상무】 5년차 · 실장 ● 점검/)
+  expect(rows).not.toContain('본부장')
+  await ui.unmount()
+})
+
+test('one failed foreground run counts once, even when its report and its tool result both say so', KO, async ($, on) => {
+  engine(on, {
+    agentHook: async e => {
+      const id = (e as { tool_use_id?: string }).tool_use_id ?? ''
+      await spawn($, id)
+      await report($, `agent-${id}`, 'failed')
+      return { result: { status: 'failed' }, isError: true, text: 'Agent failed' }
+    },
+  })
+  await start($)
+  await turnOn($)
+  await hire($, '[개발팀] 한번실패', 'sonnet', 'low', { tool_use_id: 'X' })
+  const line = (await status($)).split('\n').find(row => row.includes('한번실패')) ?? ''
+  expect(line).toContain('✗')
+  expect(line).not.toContain('🚨')
+})
+
+test('only the user decides, and only once reviewers have spoken; code escalations need no verdict', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  await approval($, { action: 'open', kind: 'committee', category: 'force', subject: 'force push' })
+  const early = await $.command.run({ ...RUN, args: 'approve #1' })
+  expect(early.text).toBe(STRINGS.ko.approvalInReview(1))
+  expect(early.context).toBeUndefined()
+  await approval($, { action: 'open', kind: 'hr', category: 'hire', subject: '채용' })
+  expect((await $.command.run({ ...RUN, args: 'reject 2' })).text).toBe(STRINGS.ko.approvalInReview(2))
+  await approval($, { action: 'open', kind: 'escalation', subject: '#stuck' })
+  expect((await $.command.run({ ...RUN, args: '승인 3' })).text).toBe(STRINGS.ko.approvedReply(3))
+  for (const origin of [{ kind: 'plugin', name: 'other' }, { kind: 'task-notification' }, { kind: 'unclassified' }]) {
+    const forged = await $.command.run({ ...RUN, origin, args: 'approve 1' } as never)
+    expect(forged.text).toBe(STRINGS.ko.approvalUserOnly)
+  }
+  expect((await $.command.run({ ...RUN, args: 'approvals' })).text).toContain('#1 심의위원회/강제 · 검토 중 — force push')
+  await hire($, '[인프라팀] 배포', 'opus', 'high', { tool_use_id: 'R' })
+  await spawn($, 'R')
+  expect((await $.tool.call({ tool: 'Bash', command: 'git push -f', agentId: 'agent-R' } as never)).deny).toBe(STRINGS.ko.riskyBash('force'))
+})
+
+test('a partner CLI hidden behind a wrapper still needs Procurement', KO, async ($, on) => {
+  engine(on, { result: LAUNCHED.result })
+  await start($)
+  await turnOn($)
+  await hire($, '[QA팀] 검증', 'sonnet', 'low', { tool_use_id: 'Q' })
+  await spawn($, 'Q')
+  for (const command of ['bash -c "codex exec hi"', 'npx @openai/codex exec hi', 'timeout 60 codex exec', '(codex exec hi)', '\\codex exec', 'nohup codex exec', 'sudo codex exec']) {
+    expect([command, (await $.tool.call({ tool: 'Bash', command, agentId: 'agent-Q' } as never)).deny]).toEqual([command, STRINGS.ko.partnerViaProcurement])
+  }
 })

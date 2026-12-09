@@ -1,12 +1,13 @@
 {
   "name": "chairman",
-  "version": "0.2.0",
-  "description": "Chairman mode: this session only gives orders and delegates every task to department employees (subagents), with a live ASCII org chart. Ranks follow the model, years follow the effort.",
+  "version": "0.3.0",
+  "description": "Chairman mode: this session only gives orders and delegates every task to department employees (subagents), with a live ASCII org chart, approvals and safeguards. Titles follow the model and effort, years follow the effort.",
   "author": {
     "name": "oh-my-mintchoco"
   },
   "license": "MIT",
   "repository": "https://github.com/oh-my-mintchoco/Chairman",
+  "icon": "./.claude-plugin/icon.png",
   "keywords": [
     "chairman",
     "delegation",
@@ -53,6 +54,16 @@
       "title": "Autonomous cycle cap",
       "description": "How many follow-up rounds the Chairman may run in autonomous mode without new user input before it stops and reports the backlog.",
       "default": 5
+    },
+    "committeeGate": {
+      "type": "string",
+      "title": "Committee gate",
+      "description": "enforce (default): employees' risky Bash (force push, hard reset to origin, npm/pnpm/yarn/bun publish, gh release create, rm -rf outside the project) and partner CLIs run outside Procurement are refused until the user approves a committee item. prompt: no code gate; the Chairman is only told in its prompt.",
+      "options": [
+        "enforce",
+        "prompt"
+      ],
+      "default": "enforce"
     }
   }
 }

@@ -1,4 +1,4 @@
-import type { ChairmanEmployee, ChairmanEngagement, ChairmanOffice, ChairmanReport } from '../types'
+import type { ChairmanApproval, ChairmanEmployee, ChairmanEngagement, ChairmanOffice, ChairmanReport } from '../types'
 import { LOCALES, STAFF_KEYS, STRINGS, stringsOf } from './i18n'
 import type { DepartmentKey, EffortLevel, Locale, ModelTier, Position, StaffKey, Strings, TitleKey } from './i18n'
 
@@ -201,6 +201,18 @@ export function staffKeyOfPlace(place: Place): StaffKey | undefined {
   return staffKeyOf(place.division)
 }
 
+export function unitKeyOf(place: Place): string {
+  const staffKey = staffKeyOfPlace(place)
+  if (staffKey === undefined) return keyOf(joinPath(place))
+  return place.team === undefined ? `staff:${staffKey}` : `staff:${staffKey}/${keyOf(place.team)}`
+}
+
+export function prefixOf(path: string, members: readonly Place[]): string {
+  const shown = shownPath(path)
+  if (shown === path || !isTeamPath(shown)) return shown
+  return members.some(place => joinPath(place) === shown) ? path : shown
+}
+
 export function resolveOffice(place: Place, known: readonly Place[], members: readonly Place[]): Place {
   if (place.office !== undefined || place.team === undefined || staffKeyOfPlace(place) !== undefined) return place
   const same = (one: Place): boolean => one.affiliate === place.affiliate && keyOf(one.division) === keyOf(place.division)
@@ -211,13 +223,17 @@ export function resolveOffice(place: Place, known: readonly Place[], members: re
   return { ...(place.affiliate !== undefined ? { affiliate: place.affiliate } : {}), division: place.division, office }
 }
 
-export function positionUnit(position: Position, one: ChairmanEmployee): string {
+export function positionPath(position: Position, one: ChairmanEmployee): string {
   const place = placeOf(one)
   const aff = place.affiliate !== undefined ? { affiliate: place.affiliate } : {}
-  if (position === 'teamLead') return shownPath(joinPath(place))
+  if (position === 'teamLead') return joinPath(place)
   if (position === 'affiliateCeo' && place.affiliate !== undefined) return `@${place.affiliate}`
-  if (position === 'officeHead' && place.office !== undefined) return shownPath(joinPath({ ...aff, division: place.division, office: place.office }))
+  if (position === 'officeHead' && place.office !== undefined) return joinPath({ ...aff, division: place.division, office: place.office })
   return joinPath({ ...aff, division: place.division })
+}
+
+export function positionUnit(position: Position, one: ChairmanEmployee): string {
+  return shownPath(positionPath(position, one))
 }
 
 export function pickName(id: string, used: ReadonlySet<string>, pool: readonly string[]): string {
@@ -344,9 +360,11 @@ function canonicalPlace(place: Place, locale: Locale): Place {
 
 export function parseDepartment(description: string, locale: Locale): ParsedDepartment {
   const match = /^\s*[[［【]([^\]］】\n]{1,64})[\]］】]\s*([\s\S]*)$/.exec(description)
-  const raw = (match?.[1] ?? '')
-    .split('/')
-    .filter(part => part.trim() !== OFFICE_MARK)
+  const segments = (match?.[1] ?? '').split('/')
+  const last = segments.length - 1
+  const marksOffice = segments.length >= 3 && segments[last]?.trim() === OFFICE_MARK && staffKeyOf(segments[0] ?? '') === undefined
+  const raw = segments
+    .filter((part, i) => part.trim() !== OFFICE_MARK || (marksOffice && i === last && segments[i - 1]?.trim() !== OFFICE_MARK))
     .join('/')
     .trim()
   const parsed = splitPath(raw)
@@ -597,6 +615,7 @@ type Context = {
   engagements: readonly ChairmanEngagement[]
   partnerNames: Readonly<Record<string, string>>
   positions: Map<string, Position>
+  approvals: readonly ChairmanApproval[]
   mainModel?: string
   company?: string
 }
@@ -618,6 +637,7 @@ function contextOf(office: ChairmanOffice, locale: Locale): Context {
     engagements: office.engagements ?? [],
     partnerNames: office.partnerNames ?? {},
     positions: new Map(),
+    approvals: office.approvals ?? [],
     ...(office.mainModel !== undefined && office.mainModel !== '' ? { mainModel: office.mainModel } : {}),
     ...(office.company !== undefined ? { company: office.company } : {}),
   }
@@ -637,6 +657,18 @@ export function placeOf(one: ChairmanEmployee): Place {
 
 export function isIntern(one: ChairmanEmployee): boolean {
   return one.tier === 'intern'
+}
+
+export function isOverloaded(one: Pick<ChairmanEmployee, 'reengaged' | 'degraded'>): boolean {
+  return (one.reengaged ?? 0) >= 4 || (one.degraded ?? 0) >= 2
+}
+
+export function positionLabel(position: Position, one: ChairmanEmployee, s: Strings): string {
+  const place = placeOf(one)
+  const staffKey = staffKeyOfPlace(place)
+  if (staffKey === undefined || position === 'coordinator' || position === 'affiliateCeo') return s.positions[position]
+  if (position === 'teamLead' && place.team !== undefined) return s.positions.teamLead
+  return s.staffHeads[staffKey]
 }
 
 export function titleKeyOf(one: Pick<ChairmanEmployee, 'titleKey' | 'model' | 'effort'>, fallbackModel?: string): TitleKey | undefined {
@@ -689,7 +721,7 @@ function scopeOf(position: Position, one: ChairmanEmployee): string {
   if (position === 'coordinator' || (position === 'affiliateCeo' && place.affiliate === undefined)) return position
   const staffKey = staffKeyOfPlace(place)
   if (staffKey !== undefined && !(position === 'teamLead' && place.team !== undefined)) return `${position}:staff:${staffKey}`
-  if (position === 'teamLead') return `${position}:${joinPath(place)}`
+  if (position === 'teamLead') return `${position}:${staffKey !== undefined ? unitKeyOf(place) : joinPath(place)}`
   if (position === 'officeHead' && place.office !== undefined) return `${position}:${officePath(place)}`
   return `${position}:${positionUnit(position, one)}`
 }
@@ -724,7 +756,7 @@ function assignPositions(staff: readonly ChairmanEmployee[], roots: readonly Uni
     if (unit.children.length + (unit.members.length > 0 ? 1 : 0) > 1) auto('divisionHead', scope, unit.staff, unit.allInterns)
     for (const child of unit.children) {
       if (child.kind !== 'office') {
-        auto('teamLead', child.path, child.members, child.interns)
+        auto('teamLead', unit.staffKey !== undefined ? unitKeyOf({ division: unit.path, team: child.name }) : child.path, child.members, child.interns)
         continue
       }
       if (child.children.length === 0) {
@@ -780,8 +812,8 @@ function settle(unit: Unit, direct: ReadonlyMap<Unit, number>): void {
 export function unitsOf(office: ChairmanOffice, ctx: Pick<Context, 'reportPaths' | 's'>): Unit[] {
   const roots: Unit[] = []
   const byKey = new Map<string, Unit>()
-  const ensure = (kind: UnitKind, name: string, path: string, parent: Unit | undefined, icon?: string, staffKey?: StaffKey): Unit => {
-    const key = staffKey !== undefined ? `staff:${staffKey}` : `${kind}:${path}`
+  const ensure = (kind: UnitKind, name: string, path: string, parent: Unit | undefined, icon?: string, staffKey?: StaffKey, unitKey?: string): Unit => {
+    const key = unitKey ?? (staffKey !== undefined ? `staff:${staffKey}` : `${kind}:${path}`)
     let unit = byKey.get(key)
     if (unit === undefined) {
       unit = newUnit(kind, name, path, ctx.reportPaths.some(one => inPath(one, path)), icon, staffKey)
@@ -794,7 +826,7 @@ export function unitsOf(office: ChairmanOffice, ctx: Pick<Context, 'reportPaths'
     const staffKey = staffKeyOfPlace(place)
     if (staffKey !== undefined) {
       const root = ensure('staff', ctx.s.staffNames[staffKey], place.division, undefined, STAFF_ICONS[staffKey], staffKey)
-      return place.team === undefined ? [root] : [root, ensure('team', place.team, joinPath(place), root, knownIcon(place.team))]
+      return place.team === undefined ? [root] : [root, ensure('team', place.team, joinPath(place), root, knownIcon(place.team), undefined, unitKeyOf(place))]
     }
     const chain: Unit[] = []
     const aff = place.affiliate !== undefined ? { affiliate: place.affiliate } : {}
@@ -925,6 +957,24 @@ export function reportText(report: ChairmanReport, locale: Locale, names: Readon
   return joined(reportLine(report, locale, names, fallbackModel).segments)
 }
 
+export function deskTexts(approvals: readonly ChairmanApproval[], s: Strings): string[] {
+  const ids = (list: readonly ChairmanApproval[]): string => list.map(one => `#${one.id}`).join(' ')
+  const pending = approvals.filter(one => one.status === 'pending')
+  const committee = approvals.filter(one => one.status === 'review' && one.kind === 'committee')
+  const hr = approvals.filter(one => one.status === 'review' && one.kind === 'hr')
+  return [
+    ...(pending.length > 0 ? [`${s.deskPending} ${ids(pending)}`] : []),
+    ...(committee.length > 0
+      ? [`${s.deskCommittee} ${committee.map(one => `#${one.id}${one.category !== undefined ? ` ${s.approvalCategories[one.category]}` : ''}`).join(' · ')}`]
+      : []),
+    ...(hr.length > 0 ? [`${s.deskHr} ${ids(hr)}`] : []),
+  ]
+}
+
+function deskRows(ctx: Context, width: number): ChartRow[] {
+  return deskTexts(ctx.approvals, ctx.s).map(text => plainRow(text, 'report', REPORT_STYLE, width))
+}
+
 function reportRows(ctx: Context, width: number): ChartRow[] {
   return latestReports(ctx.reports, MAX_REPORT_LINES).map(report => reportLine(report, ctx.locale, ctx.partnerNames, ctx.mainModel).row('report', width))
 }
@@ -1031,6 +1081,10 @@ function taskStyle(one: ChairmanEmployee, ctx: Context): ChartStyle {
 
 const INTERN_STYLE: ChartStyle = { dim: true }
 
+const OVERLOAD_MARK = '🚨'
+
+const OVERLOAD_STYLE: ChartStyle = { color: 'warning', bold: true }
+
 function addEmployee(line: Line, one: ChairmanEmployee, compact: boolean, ctx: Context): Line {
   if (isIntern(one)) {
     return line
@@ -1045,8 +1099,9 @@ function addEmployee(line: Line, one: ChairmanEmployee, compact: boolean, ctx: C
   const key = titleKeyOf(one, ctx.mainModel)
   addPerson(line, one.name, one.rank, one.years, key)
   const position = ctx.positions.get(one.id)
-  if (position !== undefined) line.add(' · ').add(ctx.s.positions[position], { ...titleStyleOf(key).rank, bold: true })
+  if (position !== undefined) line.add(' · ').add(positionLabel(position, one, ctx.s), { ...titleStyleOf(key).rank, bold: true })
   if ((one.reengaged ?? 0) > 0) line.add(' ').add(`↻${one.reengaged ?? 0}`, { color: 'suggestion' })
+  if (isOverloaded(one)) line.add(' ').add(OVERLOAD_MARK, OVERLOAD_STYLE)
   return line
     .add(compact ? ' ' : '  ')
     .add(MARKS[one.status], MARK_STYLES[one.status])
@@ -1507,6 +1562,7 @@ function ourChartParts(
   const staff = staffColumnRows(staffUnits, ctx)
   const head: ChartRow[] = [
     plainRow(headerRow(office, divisionCount(roots), ctx.s), 'header', HEADER_STYLE, room),
+    ...deskRows(ctx, room),
     ...reportRows(ctx, room),
   ]
   const fits = (body: ChartRow[] | undefined): body is ChartRow[] =>

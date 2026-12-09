@@ -1,7 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, Register, StateDollar, Timer } from 'claude-code'
 
-import type { ChairmanCompany, ChairmanEmployee, ChairmanEngagement, ChairmanEngagementStatus, ChairmanOffice, ChairmanReport, ChairmanStatus } from '../types'
+import type {
+  ChairmanApproval,
+  ChairmanApprovalCategory,
+  ChairmanCompany,
+  ChairmanEmployee,
+  ChairmanEngagement,
+  ChairmanEngagementStatus,
+  ChairmanOffice,
+  ChairmanReport,
+  ChairmanStatus,
+} from '../types'
 import {
   designatedOf,
   effortLevelOf,
@@ -16,6 +26,7 @@ import {
   pickName,
   positionsOf,
   positionUnit,
+  positionPath,
   companyTitle,
   renderChart,
   renderPaneRows,
@@ -30,6 +41,10 @@ import {
   resolveOffice,
   shownPath,
   yearsOf,
+  isOverloaded,
+  positionLabel,
+  prefixOf,
+  unitKeyOf,
 } from './chart'
 import type { ChartSegment, Place, StaffKey } from './chart'
 import { OPTION_DEFAULT_LOCALE, chairmanSection, isFallbackDepartment, isLocale, localeFromName, reminderOf, resolveLocale, spawnAddendum, stringsOf } from './i18n'
@@ -37,7 +52,38 @@ import type { Locale, Position, SectionPartner } from './i18n'
 import { CONFIRM_WORDS, DISBAND_VERBS, FIRE_VERBS, describeMember, isActive, matchFire, matchUnit, pathOf, withoutUnit } from './office'
 import { detectPartnerCommand, findPartner, isEngageable, isGated, mentionsEngagement, partnerArgv, partnerInputError, partnerRegistry, reviewNote } from './partners'
 import type { PartnerSpec } from './partners'
-import { ALLOWED_TOOLS, COMPANY_TOOL, PARTNER_TOOL } from './prompt'
+import { ALLOWED_TOOLS, APPROVAL_TOOL, BRIEF_TOOL, COMPANY_TOOL, PARTNER_TOOL } from './prompt'
+import {
+  APPROVAL_CATEGORIES,
+  APPROVAL_KINDS,
+  APPROVALS_WORDS,
+  APPROVE_WORDS,
+  BRIEF_AT,
+  INTERN_CAP,
+  PARALLEL_CAP,
+  REJECT_WORDS,
+  TEAM_CAP,
+  VERDICTS,
+  approvalIdOf,
+  escalationOf,
+  findReviewers,
+  hasApproval,
+  internsAreFull,
+  isLongReport,
+  issueTagOf,
+  loopIsCapped,
+  nextApprovalId,
+  overloadNoteOf,
+  parallelIsFull,
+  riskyCategory,
+  slugOfEscalation,
+  teamIsFull,
+  useApprovals,
+  GATE_CATEGORIES,
+  armApprovals,
+  verdictProblem,
+} from './governance'
+import type { VerdictProblem } from './governance'
 
 const PANE = 'chairman-office'
 const PANE_ROWS = 400
@@ -48,7 +94,7 @@ const MAX_ENGAGEMENTS = 30
 const MAX_OUTPUT = 60000
 const BLINK_MS = 600
 const INTERN_LINGER_MS = 5000
-const ARGUMENT_HINT = '[on|off|status|auto|fire <target>|disband <target>|partners|demo|name <company>]'
+const ARGUMENT_HINT = '[on|off|status|auto|fire <target>|disband <target>|approve <id>|reject <id>|approvals|partners|demo|name <company>]'
 
 const isOn = atom({ plugin: 'chairman', key: 'isOn' } as const, false)
 const autoOn = atom({ plugin: 'chairman', key: 'autoOn' } as const, true)
@@ -86,6 +132,15 @@ const engagements = atom({ plugin: 'chairman', key: 'engagements' } as const, []
 const legacyEngagements = atom({ plugin: 'chairman', key: 'engagements' } as const, [] as ChairmanEngagement[], {
   shape: 'engagements-1',
 })
+const approvals = atom({ plugin: 'chairman', key: 'approvals' } as const, [] as ChairmanApproval[], {
+  shape: 'approvals-1',
+})
+const loops = atom({ plugin: 'chairman', key: 'loops' } as const, {} as Record<string, number>, {
+  shape: 'loops-1',
+})
+const turnHires = atom({ plugin: 'chairman', key: 'turnHires' } as const, 0)
+const briefed = atom({ plugin: 'chairman', key: 'briefed' } as const, false)
+const overloadNoted = atom({ plugin: 'chairman', key: 'overloadNoted' } as const, [] as string[])
 
 type LocaleDollar = Pick<CoreEngineInterface, 'settings' | 'env'>
 type ClockDollar = StateDollar & Pick<CoreEngineInterface, 'clock'>
@@ -97,11 +152,13 @@ const DEMO_WORDS: ReadonlySet<string> = new Set(['demo', '데모', 'デモ', '�
 const USER_ORIGINS: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk', 'slack-ping'])
 const CONTINUATION_ORIGINS: ReadonlySet<string> = new Set(['task-notification', 'scheduled-trigger', 'auto-continuation'])
 const NAME_WORDS: ReadonlySet<string> = new Set(['name', '이름', '社名', '名称'])
-const MODE_TOOLS: ReadonlySet<string> = new Set([PARTNER_TOOL, COMPANY_TOOL])
+const MODE_TOOLS: ReadonlySet<string> = new Set([PARTNER_TOOL, COMPANY_TOOL, APPROVAL_TOOL, BRIEF_TOOL])
+const CHAIRMAN_ONLY = 'Only the Chairman (the main session) uses this tool. Put what you need in your report instead.'
 const MODE_ONLY = 'Chairman mode is off, so this tool is unavailable. The user turns Chairman mode on with /chairman.'
 
 let chosenLanguage: unknown = OPTION_DEFAULT_LOCALE
 let maxCycles = 5
+let gate: 'enforce' | 'prompt' = 'enforce'
 let cycleArmed = false
 let cachedLocale: Locale | undefined
 let blinker: Timer | undefined
@@ -256,6 +313,7 @@ async function officeOf($: StateDollar, locale: Locale): Promise<ChairmanOffice>
     reports: await read($, reports),
     engagements: await read($, engagements),
     partnerNames: partnerNames((await read($, company)).partners),
+    approvals: await read($, approvals),
     ...(fallback !== undefined ? { mainModel: fallback } : {}),
     ...(await companyName($, locale).then(name => (name === undefined ? {} : { company: name }))),
   }
@@ -334,15 +392,19 @@ function leadsUnit(list: readonly ChairmanEmployee[], one: ChairmanEmployee, inh
 async function isNonLead($: StateDollar, agentId: string): Promise<boolean> {
   const list = await read($, staff)
   const caller = list.find(one => one.agentId === agentId && isActive(one) && !isIntern(one))
-  return caller !== undefined && !leadsUnit(list, caller, await fallbackModel($))
+  return caller !== undefined && caller.canHire !== true && !leadsUnit(list, caller, await fallbackModel($))
 }
 
-async function addendumOf($: StateDollar, id: string, locale: Locale): Promise<string | undefined> {
+type Addendum = { text: string; canHire: boolean }
+
+async function addendumOf($: StateDollar, id: string, locale: Locale): Promise<Addendum | undefined> {
   const list = await read($, staff)
   const one = list.find(member => member.id === id)
   if (one === undefined || one.status === 'fired') return undefined
-  if (isIntern(one)) return spawnAddendum(locale)
+  if (isIntern(one)) return { text: spawnAddendum(locale), canHire: false }
+  const s = stringsOf(locale)
   const inheritModel = await fallbackModel($)
+  const places = list.filter(member => isActive(member) && member.id !== one.id).map(placeOf)
   const office = {
     staff: list,
     hired: await read($, hired),
@@ -352,14 +414,27 @@ async function addendumOf($: StateDollar, id: string, locale: Locale): Promise<s
   }
   const position = positionsOf(office).get(one.id)
   if (position === 'coordinator') {
-    const places = [...list.filter(isActive).map(placeOf), ...Object.keys(office.hired).map(splitPath)]
-    const affiliates = [...new Set(places.flatMap(place => (place.affiliate !== undefined ? [`@${place.affiliate}`] : [])))]
+    const known = [...list.filter(isActive).map(placeOf), ...Object.keys(office.hired).map(splitPath)]
+    const affiliates = [...new Set(known.flatMap(place => (place.affiliate !== undefined ? [`@${place.affiliate}`] : [])))]
     const of = coordinatedOf(await companyName($, locale), affiliates)
-    return spawnAddendum(locale, { unit: positionUnit(position, one), position, ...(of !== undefined ? { of } : {}) })
+    return { text: spawnAddendum(locale, { unit: positionUnit(position, one), position, ...(of !== undefined ? { of } : {}) }), canHire: true }
   }
-  if (position !== undefined) return spawnAddendum(locale, { unit: positionUnit(position, one), position })
-  if (isFallbackDepartment(one.department) || !leadsUnit(list, one, inheritModel)) return spawnAddendum(locale)
-  return spawnAddendum(locale, { unit: shownPath(pathOf(one)), solo: true })
+  if (position !== undefined) {
+    const raw = positionPath(position, one)
+    const unit = prefixOf(raw, places)
+    const label = positionLabel(position, one, s)
+    return {
+      text: spawnAddendum(locale, {
+        unit,
+        position,
+        ...(unit !== shownPath(raw) ? { of: shownPath(raw) } : {}),
+        ...(label !== s.positions[position] ? { label } : {}),
+      }),
+      canHire: true,
+    }
+  }
+  if (isFallbackDepartment(one.department) || !leadsUnit(list, one, inheritModel)) return { text: spawnAddendum(locale), canHire: false }
+  return { text: spawnAddendum(locale, { unit: prefixOf(pathOf(one), places), solo: true }), canHire: true }
 }
 
 async function definedEffort($: AgentDollar, agentId: string): Promise<string | undefined> {
@@ -610,6 +685,10 @@ async function fireCommand($: AgentDollar, locale: Locale, verb: string, words: 
   const match = matchFire(list, target)
   const spec = findPartner(registry, target)
   if (match.kind === 'none' && spec !== undefined) {
+    const active = (await read($, engagements)).filter(one => one.partner === spec.id && (one.status === 'working' || one.status === 'contracted'))
+    if (active.length > 0 && !confirmed) {
+      return { text: s.partnerFireConfirm(spec.displayName, active.length, `/chairman ${verb} ${target} ${s.confirmWord}`), isTextDisplayOnly: true }
+    }
     const n = await terminatePartner($, spec, false)
     return { text: s.partnerFired(spec.displayName, n), isTextDisplayOnly: true }
   }
@@ -619,7 +698,7 @@ async function fireCommand($: AgentDollar, locale: Locale, verb: string, words: 
   if (match.kind === 'none' || match.members.length === 0) return { text: s.fireNone(target), isTextDisplayOnly: true }
   const members = withInterns(list, match.members)
   const working = members.filter(one => one.status === 'working').length
-  if (match.isGroup && working > 0 && !confirmed) {
+  if ((match.isUnit === true || match.members.length > 1) && !confirmed) {
     const regular = members.filter(one => !isIntern(one)).length
     return { text: s.fireConfirm(target, regular, working, `/chairman ${verb} ${target} ${s.confirmWord}`), isTextDisplayOnly: true }
   }
@@ -771,12 +850,276 @@ async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
   await ensureBlink($)
 }
 
+function approvalLabel(item: ChairmanApproval): string {
+  return `${item.kind}${item.category !== undefined ? `/${item.category}` : ''}: ${item.subject}`
+}
+
+function approvalHead(item: ChairmanApproval, locale: Locale): string {
+  const s = stringsOf(locale)
+  return `${s.approvalKinds[item.kind]}${item.category !== undefined ? `/${s.approvalCategories[item.category]}` : ''}`
+}
+
+async function addApproval($: StateDollar, item: Omit<ChairmanApproval, 'id' | 'seq'>): Promise<number> {
+  const id = nextApprovalId(await read($, approvals))
+  await update($, approvals, list => [...list, { ...item, id, seq: id }], { lasts: 'transcript' })
+  return id
+}
+
+async function loopDenial($: StateDollar, slug: string, locale: Locale): Promise<string> {
+  const s = stringsOf(locale)
+  const open = escalationOf(await read($, approvals), slug)
+  if (open?.status === 'rejected') return s.loopRejected(slug)
+  if (open !== undefined) return s.loopCap(slug, open.id)
+  const id = await addApproval($, { kind: 'escalation', subject: `#${slug}`, status: 'pending', summary: `3 QA → fix rounds on #${slug}` })
+  return s.loopCap(slug, id)
+}
+
+async function countLoop($: StateDollar, slug: string | undefined): Promise<void> {
+  if (slug === undefined) return
+  await update($, loops, counts => ({ ...counts, [slug]: (counts[slug] ?? 0) + 1 }), { lasts: 'transcript' })
+}
+
+async function overloadNotes($: StateDollar): Promise<string[]> {
+  const noted = new Set(await read($, overloadNoted))
+  const fresh = (await read($, staff)).filter(one => isActive(one) && !isIntern(one) && one.demo !== true && isOverloaded(one) && !noted.has(one.id))
+  if (fresh.length === 0) return []
+  await update($, overloadNoted, list => [...list, ...fresh.map(one => one.id)], { lasts: 'transcript' })
+  return fresh.map(one => overloadNoteOf(one.name ?? one.task, shownPath(pathOf(one))))
+}
+
+async function degrade($: StateDollar, match: (one: ChairmanEmployee) => boolean): Promise<void> {
+  await update(
+    $,
+    staff,
+    list =>
+      list.map(one =>
+        match(one) && !isIntern(one) && one.degradedAt !== (one.reengaged ?? 0)
+          ? { ...one, degraded: (one.degraded ?? 0) + 1, degradedAt: one.reengaged ?? 0 }
+          : one,
+      ),
+    { lasts: 'transcript' },
+  )
+}
+
+function textOfResult(ran: unknown): string {
+  if (ran === null || typeof ran !== 'object') return ''
+  const { text, result } = ran as { text?: unknown; result?: unknown }
+  if (typeof text === 'string') return text
+  return typeof result === 'string' ? result : ''
+}
+
+function problemText(problem: VerdictProblem, locale: Locale): string {
+  const s = stringsOf(locale)
+  switch (problem.kind) {
+    case 'unknown':
+      return `No active employee called ${problem.names.join(', ')}. Name reviewers as the chart shows them.`
+    case 'no-hr':
+      return `An HR item needs a reviewer from ${s.staffNames.hr}. Hire one ([${s.staffNames.hr}] …), have it review, then give the verdict with its name.`
+    case 'count':
+      return `A committee needs 2–4 reviewers; ${problem.n} given.`
+    case 'interns':
+      return `Interns may not sit on the committee: ${problem.names.join(', ')}.`
+    case 'low-titles':
+      return `Committee reviewers must be ${s.titles['senior-manager']} or above (sonnet with high effort, opus or fable): ${problem.names.join(', ')} ${problem.names.length === 1 ? 'is' : 'are'} not.`
+    case 'one-division':
+      return 'Committee reviewers must come from 2 or more divisions or staff units.'
+  }
+}
+
+type ApprovalInput = {
+  action?: unknown
+  id?: unknown
+  kind?: unknown
+  category?: unknown
+  subject?: unknown
+  proposedBy?: unknown
+  reviewers?: unknown
+  verdict?: unknown
+  summary?: unknown
+}
+
+function textOf(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function namesOf(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(one => (typeof one === 'string' && one.trim() !== '' ? [one.trim()] : []))
+  return typeof value === 'string' ? value.split(/[,、，]/).map(one => one.trim()).filter(one => one !== '') : []
+}
+
+async function approvalAction($: StateDollar, input: ApprovalInput, locale: Locale): Promise<{ deny: string } | { text: string }> {
+  const s = stringsOf(locale)
+  const action = textOf(input.action)
+  if (action === 'open') {
+    const kind = APPROVAL_KINDS.find(one => one === textOf(input.kind))
+    if (kind === undefined) return { deny: `kind must be one of ${APPROVAL_KINDS.join(', ')}.` }
+    const subject = textOf(input.subject)
+    if (subject === undefined) return { deny: 'subject is empty.' }
+    const wanted = textOf(input.category)
+    const category = APPROVAL_CATEGORIES.find(one => one === wanted)
+    if (wanted !== undefined && category === undefined) return { deny: `category must be one of ${APPROVAL_CATEGORIES.join(', ')}.` }
+    const proposedBy = textOf(input.proposedBy)
+    const reviewers = namesOf(input.reviewers)
+    const id = await addApproval($, {
+      kind,
+      subject,
+      status: 'review',
+      ...(category !== undefined ? { category } : {}),
+      ...(proposedBy !== undefined ? { proposedBy } : {}),
+      ...(reviewers.length > 0 ? { reviewers } : {}),
+    })
+    const next =
+      kind === 'hr'
+        ? `Have a ${s.staffNames.hr} member review it`
+        : kind === 'committee'
+          ? `Hire 2–4 reviewers of ${s.titles['senior-manager']} or above from 2 or more divisions or staff units`
+          : 'Collect what was tried'
+    return { text: `Opened approval #${id} (${kind}${category !== undefined ? `/${category}` : ''}: ${subject}). ${next}, then call this tool with action "verdict", id ${id}, reviewers, verdict and summary.` }
+  }
+  const id = typeof input.id === 'number' ? input.id : approvalIdOf(typeof input.id === 'string' ? input.id : undefined)
+  const list = await read($, approvals)
+  const item = list.find(one => one.id === id)
+  if (item === undefined) return { deny: `No approval #${String(input.id ?? '')}. Open one with action "open" first.` }
+  if (action === 'withdraw') {
+    if (item.status !== 'review' && item.status !== 'pending') return { deny: `#${item.id} is already ${item.status}.` }
+    await update($, approvals, items => items.map(one => (one.id === item.id ? { ...one, status: 'withdrawn' as const } : one)), { lasts: 'transcript' })
+    return { text: `Withdrew approval #${item.id}.` }
+  }
+  if (action !== 'verdict') return { deny: 'action must be open, verdict or withdraw.' }
+  if (item.status !== 'review') return { deny: `#${item.id} is ${item.status}, not in review.` }
+  const verdict = VERDICTS.find(one => one === textOf(input.verdict))
+  if (verdict === undefined) return { deny: `verdict must be one of ${VERDICTS.join(', ')}.` }
+  const given = namesOf(input.reviewers)
+  const named = given.length > 0 ? given : item.reviewers ?? []
+  const list2 = await read($, staff)
+  const problem = verdictProblem(item.kind, named, list2, await fallbackModel($))
+  if (problem !== undefined) return { deny: problemText(problem, locale) }
+  const reviewers = findReviewers(list2, named).found.map(one => one.name ?? one.id)
+  const summary = textOf(input.summary) ?? ''
+  await update(
+    $,
+    approvals,
+    items =>
+      items.map(one =>
+        one.id === item.id ? { ...one, status: 'pending' as const, verdict, ...(summary !== '' ? { summary } : {}), ...(reviewers.length > 0 ? { reviewers } : {}) } : one,
+      ),
+    { lasts: 'transcript' },
+  )
+  const card = s.approvalCard(item.id, approvalHead(item, locale), item.subject, s.verdicts[verdict], summary, reviewers.join(', '))
+  return { text: `Approval #${item.id} now waits for the user's decision. Show the user this, as is, and wait for /chairman approve or reject:\n\n${card}` }
+}
+
+async function decideCommand($: StateDollar, locale: Locale, approve: boolean, words: readonly string[]): Promise<Reply> {
+  const s = stringsOf(locale)
+  const id = approvalIdOf(words[0])
+  if (id === undefined) return { text: s.usage, isTextDisplayOnly: true }
+  const item = (await read($, approvals)).find(one => one.id === id)
+  if (item === undefined) return { text: s.approvalNone(words[0] ?? ''), isTextDisplayOnly: true }
+  if (item.status !== 'review' && item.status !== 'pending') return { text: s.approvalClosed(id, s.approvalStatuses[item.status]), isTextDisplayOnly: true }
+  if (item.status === 'review' && item.kind !== 'escalation') return { text: s.approvalInReview(id), isTextDisplayOnly: true }
+  const note = words.slice(1).join(' ').trim()
+  await update(
+    $,
+    approvals,
+    list => list.map(one => (one.id === id ? { ...one, status: approve ? ('approved' as const) : ('rejected' as const), ...(note !== '' ? { note } : {}) } : one)),
+    { lasts: 'transcript' },
+  )
+  const slug = slugOfEscalation(item)
+  if (approve && slug !== undefined) await update($, loops, counts => ({ ...counts, [slug]: 0 }), { lasts: 'transcript' })
+  const said = note !== '' ? `: ${note}` : ''
+  const context = approve
+    ? `Approval #${id} (${approvalLabel(item)}) approved by the user${said}. Proceed.${item.kind === 'committee' && item.category !== undefined && GATE_CATEGORIES.has(item.category) ? ' It covers your next turn and lapses at the user\'s message after that.' : ''}`
+    : `Approval #${id} (${approvalLabel(item)}) rejected by the user${said}. Do not proceed with it; tell whoever proposed it.`
+  const text = approve ? s.approvedReply(id) : s.rejectedReply(id)
+  return { text, context: [context] }
+}
+
+async function approvalsReply($: StateDollar, locale: Locale): Promise<Reply> {
+  const s = stringsOf(locale)
+  const open = (await read($, approvals)).filter(one => one.status === 'review' || one.status === 'pending')
+  if (open.length === 0) return { text: s.approvalsEmpty, isTextDisplayOnly: true }
+  const lines = open.map(one => `#${one.id} ${approvalHead(one, locale)} · ${s.approvalStatuses[one.status]} — ${one.subject}`)
+  return { text: [s.approvalsTitle, ...lines].join('\n'), isTextDisplayOnly: true }
+}
+
+type HirePlan = {
+  locale: Locale
+  description: string
+  parsed: ReturnType<typeof parseDepartment>
+  place: Place
+  department: string
+  asIntern: boolean
+  byChairman: boolean
+  parent?: ChairmanEmployee
+  titleKey: ReturnType<typeof titleOf>
+  slug?: string
+  isAudit: boolean
+}
+
+type AgentCall = { agentId?: string; description?: string; model?: string; effort?: unknown }
+
+async function planHire($: StateDollar & LocaleDollar, e: AgentCall): Promise<HirePlan | undefined> {
+  const locale = await localeOf($)
+  const description = e.description ?? ''
+  const parsed = parseDepartment(description, locale)
+  const list = await read($, staff)
+  const caller = e.agentId === undefined ? undefined : list.find(one => one.agentId === e.agentId && isActive(one) && !isIntern(one))
+  if (e.agentId !== undefined && caller === undefined) return undefined
+  const asIntern = caller !== undefined || (e.agentId === undefined && parsed.intern === true)
+  const hasPrefix = /^\s*[[［【]/.test(description)
+  const known = [...list.filter(isActive).map(placeOf), ...Object.keys(await read($, hired)).map(splitPath)]
+  const place = caller !== undefined && !hasPrefix ? placeOf(caller) : resolveOffice(splitPath(parsed.department), known, list.filter(isActive).map(placeOf))
+  const department = caller !== undefined && !hasPrefix ? caller.department : joinPath(place)
+  const inheritModel = await fallbackModel($)
+  const callEffort = effortLevelOf(e.effort)
+  const titleKey = titleOf(e.model, callEffort ?? (await refreshEffort($)), inheritModel)
+  const parent = caller ?? (asIntern ? leaderOf(list, department, inheritModel) : undefined)
+  const slug = issueTagOf(parsed.task)
+  return {
+    locale,
+    description,
+    parsed,
+    place,
+    department,
+    asIntern,
+    byChairman: e.agentId === undefined,
+    titleKey,
+    isAudit: staffKeyOfPlace(place) === 'audit',
+    ...(parent !== undefined ? { parent } : {}),
+    ...(slug !== undefined ? { slug } : {}),
+  }
+}
+
+async function hireDenial($: StateDollar, plan: HirePlan): Promise<string | undefined> {
+  const s = stringsOf(plan.locale)
+  const list = await read($, staff)
+  if (!plan.asIntern && teamIsFull(list, plan.place)) return s.teamFull(shownPath(plan.department), TEAM_CAP)
+  if (plan.asIntern && plan.parent !== undefined && internsAreFull(list, plan.parent)) return s.internsFull(INTERN_CAP)
+  if (!plan.asIntern && parallelIsFull(list) && !hasApproval(await read($, approvals), 'parallel')) return s.parallelFull(PARALLEL_CAP)
+  if (plan.byChairman && !plan.asIntern && (await read($, turnHires)) >= BRIEF_AT - 1 && !(await read($, briefed))) return s.briefFirst
+  if (plan.slug !== undefined && !plan.isAudit && loopIsCapped(await read($, loops), plan.slug)) return loopDenial($, plan.slug, plan.locale)
+  return undefined
+}
+
+async function homeOf($: LocaleDollar): Promise<string | undefined> {
+  try {
+    return (await $.env.get('HOME')) || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function gateOf(value: unknown): 'enforce' | 'prompt' {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'prompt' ? 'prompt' : 'enforce'
+}
+
 export const register: Register = (on, options) => {
   blinker?.cancel()
   blinker = undefined
   chosenLanguage = options.language ?? OPTION_DEFAULT_LOCALE
   cycleArmed = false
   maxCycles = cyclesOf(options.autoMaxCycles)
+  gate = gateOf(options.committeeGate)
   cachedLocale = undefined
   registry = partnerRegistry({
     templates: typeof options.partnerTemplates === 'string' ? options.partnerTemplates : '',
@@ -827,6 +1170,47 @@ export const register: Register = (on, options) => {
             partners: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional themed names per partner id.' },
           },
           required: ['name'],
+        },
+        isDeferred: false,
+        isConcurrencySafe: true,
+      })
+    } catch {}
+    try {
+      await $.tool.register({
+        name: 'Approval',
+        title: 'Approval',
+        description:
+          'File and track an approval: an HR proposal (kind hr) reviewed by an HR member, or a review-committee item (kind committee) for delete, deploy, publish, force operations, rank raises or more than 8 employees at work. open → hire the reviewers → verdict (status becomes awaiting the user) → the user decides with /chairman approve|reject <id>. withdraw drops one. (Chairman mode only, main session only)',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['open', 'verdict', 'withdraw'], description: 'open a new item, give the reviewers\' verdict, or withdraw an item.' },
+            id: { type: 'number', description: 'The item id, for verdict and withdraw.' },
+            kind: { type: 'string', enum: ['hr', 'committee', 'escalation'], description: 'For open: hr or committee.' },
+            category: { type: 'string', enum: ['hire', 'rank', 'transfer', 'fire', 'org', 'delete', 'deploy', 'publish', 'parallel', 'force'], description: 'What the item is about.' },
+            subject: { type: 'string', description: 'One line: what is proposed.' },
+            proposedBy: { type: 'string', description: 'Who proposed it (an employee name), if not you.' },
+            reviewers: { type: 'array', items: { type: 'string' }, description: 'Reviewer employee names, as the chart shows them.' },
+            verdict: { type: 'string', enum: ['approve', 'reject', 'split'], description: 'The reviewers\' verdict.' },
+            summary: { type: 'string', description: "The reviewers' reasons in a line or two." },
+          },
+          required: ['action'],
+        },
+        isDeferred: false,
+      })
+    } catch {}
+    try {
+      await $.tool.register({
+        name: 'Brief',
+        title: 'Brief',
+        description:
+          "File the plan for a larger run before the 3rd hire since the user's last message: teams, titles and efforts, which files each owns. Tell the user the same plan in your reply. (Chairman mode only, main session only)",
+        inputSchema: {
+          type: 'object',
+          properties: {
+            plan: { type: 'string', description: 'One paragraph: teams, titles and efforts, which files each owns.' },
+          },
+          required: ['plan'],
         },
         isDeferred: false,
         isConcurrencySafe: true,
@@ -894,6 +1278,14 @@ export const register: Register = (on, options) => {
       return disbandCommand($, locale, words[0] ?? verb, rest)
     }
 
+    if (APPROVE_WORDS.has(verb) || REJECT_WORDS.has(verb)) {
+      if (!USER_ORIGINS.has(e.origin.kind)) return { text: s.approvalUserOnly, isTextDisplayOnly: true }
+      if (rest.length === 0) return { text: s.usage, isTextDisplayOnly: true }
+      return decideCommand($, locale, APPROVE_WORDS.has(verb), rest)
+    }
+
+    if (APPROVALS_WORDS.has(verb)) return approvalsReply($, locale)
+
     if (NAME_WORDS.has(verb)) {
       const wanted = rest.join(' ').trim()
       if (wanted === '' ) return { text: s.usage, isTextDisplayOnly: true }
@@ -956,25 +1348,53 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     const kind = e.origin.kind
     if (USER_ORIGINS.has(kind)) {
+      cycleArmed = false
       try {
         if ((await read($, autoCycles)) !== 0) await update($, autoCycles, () => 0)
-        if (e.command === undefined && e.isMeta !== true && (await read($, reports)).length > 0) {
-          await update($, reports, () => [], { lasts: 'transcript' })
+        if (e.command === undefined && e.isMeta !== true) {
+          if ((await read($, reports)).length > 0) await update($, reports, () => [], { lasts: 'transcript' })
+          if ((await read($, turnHires)) !== 0) await update($, turnHires, () => 0)
+          if (await read($, briefed)) await update($, briefed, () => false)
+          const before = await read($, approvals)
+          if (useApprovals(before).some((one, i) => one !== before[i])) await update($, approvals, list => useApprovals(list), { lasts: 'transcript' })
         }
       } catch {}
       if (e.command !== undefined || e.isMeta === true || !(await read($, isOn))) return next(e)
       const locale = await refresh($)
-      return next({ ...e, context: [...(e.context ?? []), reminderOf(locale, await read($, autoOn))] })
+      let notes: string[] = []
+      try {
+        notes = await overloadNotes($)
+      } catch {}
+      return next({ ...e, context: [...(e.context ?? []), reminderOf(locale, await read($, autoOn)), ...notes] })
     }
-    if (!CONTINUATION_ORIGINS.has(kind) || !(await read($, isOn)) || !(await read($, autoOn))) return next(e)
-    if (e.turnId !== undefined || cycleArmed) return next(e)
+    if (!CONTINUATION_ORIGINS.has(kind) || !(await read($, isOn))) return next(e)
+    let notes: string[] = []
+    try {
+      notes = await overloadNotes($)
+    } catch {}
+    if (!(await read($, autoOn)) || e.turnId !== undefined || cycleArmed) {
+      return notes.length > 0 ? next({ ...e, context: [...(e.context ?? []), ...notes] }) : next(e)
+    }
     cycleArmed = true
-    const n = await update($, autoCycles, count => count + 1)
-    return next({ ...e, context: [...(e.context ?? []), stringsOf(await localeOf($)).cycleNote(n, maxCycles)] })
+    try {
+      const n = await update($, autoCycles, count => count + 1)
+      const ran = await next({ ...e, context: [...(e.context ?? []), stringsOf(await localeOf($)).cycleNote(n, maxCycles), ...notes] })
+      if ('drop' in ran) cycleArmed = false
+      return ran
+    } catch (error) {
+      cycleArmed = false
+      throw error
+    }
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) cycleArmed = false
+    if (e.agentId === undefined) {
+      cycleArmed = false
+      try {
+        const before = await read($, approvals)
+        if (armApprovals(before).some((one, i) => one !== before[i])) await update($, approvals, list => armApprovals(list), { lasts: 'transcript' })
+      } catch {}
+    }
     return next(e)
   })
 
@@ -990,23 +1410,18 @@ export const register: Register = (on, options) => {
     if (e.agentId !== undefined && (await isInternLoop($, e.agentId))) return { deny: stringsOf(await localeOf($)).internNoHire }
     if (e.agentId !== undefined && (await isNonLead($, e.agentId))) return { deny: stringsOf(await localeOf($)).nonLeadNoHire }
     const id = e.tool_use_id
-    let isHire = false
+    let plan: HirePlan | undefined
     try {
-      const locale = await localeOf($)
-      const description = e.description ?? ''
-      const parsed = parseDepartment(description, locale)
-      const list = await read($, staff)
-      const caller = e.agentId === undefined ? undefined : list.find(one => one.agentId === e.agentId && isActive(one) && !isIntern(one))
-      const asIntern = caller !== undefined || (e.agentId === undefined && parsed.intern === true)
-      if (e.agentId === undefined || caller !== undefined) {
-        const hasPrefix = /^\s*[[［【]/.test(description)
-        const known = [...list.filter(isActive).map(placeOf), ...Object.keys(await read($, hired)).map(splitPath)]
-        const place = caller !== undefined && !hasPrefix ? placeOf(caller) : resolveOffice(splitPath(parsed.department), known, list.filter(isActive).map(placeOf))
-        const department = caller !== undefined && !hasPrefix ? caller.department : joinPath(place)
-        const inheritModel = await fallbackModel($)
-        const callEffort = effortLevelOf(e.effort)
-        const titleKey = titleOf(e.model, callEffort ?? (await refreshEffort($)), inheritModel)
-        const parent = caller ?? (asIntern ? leaderOf(list, department, inheritModel) : undefined)
+      plan = await planHire($, e)
+    } catch {}
+    if (plan !== undefined) {
+      const denied = await hireDenial($, plan)
+      if (denied !== undefined) return { deny: denied }
+    }
+    let isHire = false
+    if (plan !== undefined) {
+      try {
+        const { parsed, place, department, asIntern, parent, titleKey, locale } = plan
         const pool = stringsOf(locale).names
         await update(
           $,
@@ -1037,11 +1452,13 @@ export const register: Register = (on, options) => {
         )
         if (asIntern) await update($, interns, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
         else await update($, hired, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
+        if (plan.byChairman && !asIntern) await update($, turnHires, n => n + 1)
+        if (!plan.isAudit) await countLoop($, plan.slug)
         isHire = true
-        if (staffKeyOfPlace(place) === 'audit') await clearReviews($, description)
+        if (plan.isAudit) await clearReviews($, plan.description)
         await ensureBlink($)
-      }
-    } catch {}
+      } catch {}
+    }
     const ran = await next(e)
     if (!isHire) return ran
     try {
@@ -1060,6 +1477,7 @@ export const register: Register = (on, options) => {
       if (status !== 'working') {
         if (member !== undefined && isIntern(member)) lingerIntern($, id)
         else await addReport($, id, status)
+        if (status === 'failed' || isLongReport(textOfResult(ran))) await degrade($, one => one.id === id)
       }
     } catch {}
     return ran
@@ -1067,13 +1485,18 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
     if (e.agentId !== undefined || !(await read($, isOn))) return next(e)
+    let member: ChairmanEmployee | undefined
+    let slug: string | undefined
     try {
       const to = typeof e.to === 'string' ? e.to.trim() : ''
       const key = to.toLowerCase()
-      const member = (await read($, staff)).find(
-        one => isActive(one) && (one.agentId === to || one.id === to || (one.name ?? '').toLowerCase() === key),
-      )
-      if (member !== undefined && to !== '') {
+      member = to === '' ? undefined : (await read($, staff)).find(one => isActive(one) && (one.agentId === to || one.id === to || (one.name ?? '').toLowerCase() === key))
+      slug = member !== undefined && staffKeyOfMember(member) !== 'audit' && typeof e.message === 'string' ? issueTagOf(e.message) : undefined
+    } catch {}
+    if (slug !== undefined && loopIsCapped(await read($, loops), slug)) return { deny: await loopDenial($, slug, await localeOf($)) }
+    try {
+      if (member !== undefined) {
+        await countLoop($, slug)
         await update(
           $,
           staff,
@@ -1089,17 +1512,26 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (e.agentId === undefined || !(await read($, isOn))) return next(e)
+    const s = stringsOf(await localeOf($))
+    if (gate === 'enforce') {
+      let category: ChairmanApprovalCategory | undefined
+      try {
+        category = riskyCategory(e.command, await read($, folder), await homeOf($))
+      } catch {}
+      if (category !== undefined && !hasApproval(await read($, approvals), category)) return { deny: s.riskyBash(category) }
+    }
     const spec = detectPartnerCommand(registry, e.command)
     if (spec === undefined) return next(e)
+    const caller = (await read($, staff)).find(one => one.agentId === e.agentId && isActive(one))
+    if (gate === 'enforce' && (caller === undefined || isIntern(caller) || staffKeyOfMember(caller) !== 'procurement')) return { deny: s.partnerViaProcurement }
     const id = e.tool_use_id
     try {
-      const member = (await read($, staff)).find(one => one.agentId === e.agentId)
       await addEngagement($, {
         id,
         partner: spec.id,
-        task: member?.task ?? e.description ?? e.command.slice(0, 60),
+        task: caller?.task ?? e.description ?? e.command.slice(0, 60),
         status: 'working',
-        ...(member !== undefined ? { department: member.department } : {}),
+        ...(caller !== undefined ? { department: caller.department } : {}),
       })
       await ensureBlink($)
     } catch {}
@@ -1189,6 +1621,24 @@ export const register: Register = (on, options) => {
     return { result: answer, content: [{ type: 'text' as const, text: answer }] }
   })
 
+  on('tool.run', { tool: APPROVAL_TOOL }, async ($, e) => {
+    if (!(await read($, isOn))) return { deny: MODE_ONLY }
+    if ((e as unknown as { agentId?: string }).agentId !== undefined) return { deny: CHAIRMAN_ONLY }
+    const done = await approvalAction($, e as unknown as ApprovalInput, await localeOf($))
+    if ('deny' in done) return { deny: done.deny }
+    return { result: done.text, content: [{ type: 'text' as const, text: done.text }] }
+  })
+
+  on('tool.run', { tool: BRIEF_TOOL }, async ($, e) => {
+    if (!(await read($, isOn))) return { deny: MODE_ONLY }
+    if ((e as unknown as { agentId?: string }).agentId !== undefined) return { deny: CHAIRMAN_ONLY }
+    const plan = textOf((e as unknown as { plan?: unknown }).plan)
+    if (plan === undefined) return { deny: 'The plan is empty.' }
+    await update($, briefed, () => true)
+    const text = 'Plan filed. Tell the user this plan in a short paragraph in your reply, then hire as planned.'
+    return { result: text, content: [{ type: 'text' as const, text }] }
+  })
+
   on('tool.run', { tool: COMPANY_TOOL }, async ($, e) => {
     if (!(await read($, isOn))) return { deny: MODE_ONLY }
     const input = e as unknown as { name?: unknown; tagline?: unknown; partners?: unknown }
@@ -1198,13 +1648,17 @@ export const register: Register = (on, options) => {
 
   on('agent.spawn', async ($, e, next) => {
     let prompt = e.prompt
+    let canHire = false
     try {
       if (e.parentAgentId === undefined && e.parentModel !== '' && (await read($, sessionModel)) !== e.parentModel) {
         await update($, sessionModel, () => e.parentModel)
       }
       if (e.resume === undefined && e.tool_use_id !== '' && (await read($, isOn))) {
         const addendum = await addendumOf($, e.tool_use_id, await localeOf($))
-        if (addendum !== undefined) prompt = `${e.prompt}\n\n${addendum}`
+        if (addendum !== undefined) {
+          prompt = `${e.prompt}\n\n${addendum.text}`
+          canHire = addendum.canHire
+        }
       }
     } catch {}
     const spawned = await next(prompt === e.prompt ? e : { ...e, prompt })
@@ -1232,6 +1686,7 @@ export const register: Register = (on, options) => {
                     ...(one.model === undefined && model ? { model } : {}),
                     ...(titleKey !== undefined ? { titleKey, rank: titleText(titleKey, locale) } : {}),
                     ...(isScout ? { isScout: true } : {}),
+                    ...(canHire ? { canHire: true } : {}),
                   },
             ),
           { lasts: 'transcript' },
@@ -1249,6 +1704,7 @@ export const register: Register = (on, options) => {
       } else if (member !== undefined) {
         const status = e.status === 'completed' ? 'done' : 'failed'
         await update($, staff, list => setStatus(list, one => one.agentId === e.agentId, status), { lasts: 'transcript' })
+        if (e.status === 'failed' || isLongReport(e.text)) await degrade($, one => one.agentId === e.agentId)
         if (isIntern(member)) lingerIntern($, member.id)
         else if (e.parentAgentId === undefined) await addReport($, member.id, status)
       }
@@ -1287,7 +1743,7 @@ export const register: Register = (on, options) => {
     const departments = new Set(
       [...Object.keys(await read($, hired)), ...list.map(one => one.department)].map(path => {
         const place = splitPath(path)
-        return joinPath({ ...(place.affiliate !== undefined ? { affiliate: place.affiliate } : {}), division: place.division })
+        return unitKeyOf({ ...(place.affiliate !== undefined ? { affiliate: place.affiliate } : {}), division: place.division })
       }),
     ).size
     const latest = latestReports(await read($, reports), 1)[0]
@@ -1301,6 +1757,11 @@ export const register: Register = (on, options) => {
     const parts = [s.band(working, departments)]
     if (await read($, autoOn)) parts.push(s.autoBadge)
     if (reporter !== '') parts.push(s.bandReport(reporter))
+    const desk = await read($, approvals)
+    const pending = desk.filter(one => one.status === 'pending').length
+    const committee = desk.filter(one => one.status === 'review' && one.kind === 'committee').length
+    if (pending > 0) parts.push(`📝${pending}`)
+    if (committee > 0) parts.push(`👥${committee}`)
     const { Text } = $.ui.resolve(e)
     return (
       <Text color="claude" wrap="truncate-end">

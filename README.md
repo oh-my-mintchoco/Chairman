@@ -13,7 +13,7 @@ This is the real output of `/chairman demo` at 90 columns:
 
 ```
 🏢 Acme Shop Co. · 👔 Chairman mode ON · 🤖 Auto · working 4 · done 3 · failed 1 · depts …
-📨 Reporting: QA Max [Chief of Staff] 3y — Verify the login flow
+📨 Reporting: QA Max [Unassigned] 3y — Verify the login flow
                  ┌─ Acme Shop Co. ─┐
                  │   👔 CEO (me)   │
                  └────────┬────────┘
@@ -22,18 +22,18 @@ This is the real output of `/chairman demo` at 90 columns:
 │ 💻 Engineering │  │ 📨 🧪 QA │  │ 🔍 Research │
 └────────┬───────┘  └─────┬────┘  └──────┬──────┘
          │                │              │ 🔍 Research (working 1 · done 1 · total 2)
-         │                │              ├ Emerson 【Director】 7y Lead ✓ Competitor scan
-         │                │              └ Shay [Staff] 1y ● Compare libraries
+         │                │              ├ Emerson 【VP】 7y · Team Lead ✓ Competitor scan
+         │                │              └ Shay [Associate] 1y ● Compare libraries
          │                │ 📨 🧪 QA (working 1 · done 1 · total 2)
-         │                ├ Parker [Manager] 1y ● Regression tests
-         │                └ 📨 Max [Chief of Staff] 3y Lead ✓ Verify the login flow
+         │                ├ Parker [Manager] 1y · Team Lead ● Regression tests
+         │                └ 📨 Max [Unassigned] 3y ✓ Verify the login flow
          │ 💻 Engineering (working 2 · done 1 · failed 1 · total 4)
          ├ Backend (working 1 · done 1 · total 2)
-         │ ├ Charlie 【Director】 5y Lead ● Build the payment API
+         │ ├ Charlie 【VP】 5y · Team Lead ● Build the payment API
          │ └ Sasha [Manager] 3y ✓ Tidy DB indexes
          └ Frontend (working 1 · done 0 · failed 1 · total 2)
-           ├ ⭐Reese ★Executive★ 10y Head ● Redesign onboarding
-           └ Frankie [Staff] 1y ✗ Fix dark mode colors
+           ├ ⭐Reese ★EVP★ 10y · Division Head ● Redesign onboarding
+           └ Frankie [Associate] 1y ✗ Fix dark mode colors
 
 🤝 Partners
 ┌──────────┐
@@ -46,21 +46,21 @@ When the window is narrow, the same office is drawn as a tree:
 
 ```
 🏢 Acme Shop Co. · 👔 Chairman mode ON · 🤖 Aut…
-📨 Reporting: QA Max [Chief of Staff] 3y — Veri…
+📨 Reporting: QA Max [Unassigned] 3y — Verify t…
 👔 CEO (me) · Acme Shop Co.
 ├─ 💻 Engineering (working 2 · done 1 · failed …
 │   ├─ Backend (working 1 · done 1 · total 2)
-│   │   ├─ Charlie 【Director】 5y Lead  ● Buil…
+│   │   ├─ Charlie 【VP】 5y · Team Lead  ● Bui…
 │   │   └─ Sasha [Manager] 3y  ✓ Tidy DB indexes
 │   └─ Frontend (working 1 · done 0 · failed 1 …
-│       ├─ ⭐Reese ★Executive★ 10y Head  ● Rede…
-│       └─ Frankie [Staff] 1y  ✗ Fix dark mode …
+│       ├─ ⭐Reese ★EVP★ 10y · Division Head  ●…
+│       └─ Frankie [Associate] 1y  ✗ Fix dark m…
 ├─ 📨 🧪 QA (working 1 · done 1 · total 2)
-│   ├─ Parker [Manager] 1y  ● Regression tests
-│   └─ 📨 Max [Chief of Staff] 3y Lead  ✓ Verif…
+│   ├─ Parker [Manager] 1y · Team Lead  ● Regre…
+│   └─ 📨 Max [Unassigned] 3y  ✓ Verify the log…
 └─ 🔍 Research (working 1 · done 1 · total 2)
-    ├─ Emerson 【Director】 7y Lead  ✓ Competit…
-    └─ Shay [Staff] 1y  ● Compare libraries
+    ├─ Emerson 【VP】 7y · Team Lead  ✓ Competi…
+    └─ Shay [Associate] 1y  ● Compare libraries
 
 🤝 Partners
 ┌──────────┐
@@ -75,19 +75,23 @@ When the window is narrow, the same office is drawn as a tree:
 | --- | --- |
 | Chairman (CEO) | this session |
 | Employee | a subagent started with the Agent tool |
-| Rank | the subagent's model |
+| Title | the subagent's model and effort |
 | Years | the subagent's effort |
+| Position | a role in the org (Team Lead, Division Head, …), separate from the title |
 | Partner company | another agent CLI (Codex, Gemini CLI and others) |
 
 The Chairman plans, hires, waits, reviews reports and reports back to you. It passes both `model` and `effort` on every hire, chosen by how hard the task is.
 
-| Model | Rank | Badge |
+The model sets the band and the effort picks the lower or upper title in it:
+
+| Model | effort low/medium | effort high/xhigh/max |
 | --- | --- | --- |
-| haiku | Staff | `[Staff]` |
-| sonnet | Manager | `[Manager]` in bold |
-| opus | Director | `【Director】` |
-| fable | Executive | `★Executive★` |
-| unspecified / inherit | Chief of Staff (reports to the CEO) | `[Chief of Staff]` in color |
+| haiku | `[Associate]` | `[Senior Associate]` |
+| sonnet | `[Manager]` | `[Senior Manager]` |
+| opus | `【Director】` | `【VP】` |
+| fable | `☆SVP☆` | `★EVP★` |
+
+No model, or `inherit`, takes the Chairman's own model. An unknown model shows `[Unassigned]`. When the call has no effort, the agent definition's effort is used, then the session effort, then the lower title.
 
 | Effort | Years |
 | --- | --- |
@@ -98,25 +102,49 @@ The Chairman plans, hires, waits, reviews reports and reports back to you. It pa
 | max | 10y |
 | unspecified | new hire |
 
-The Chairman's own model is not a ceiling. It hires above its own rank when a task is hard, and an employee whose model outranks the Chairman's is a scout, marked ⭐ in the chart and counted in the header.
+The Chairman's own model and effort are not a ceiling. It hires above its own title when a task is hard. An employee who outranks the Chairman (a higher model, or the same model with more effort) is a scout, marked ⭐ in the chart and counted in the header.
 
 ## Org structure
 
-**Departments.** Every Agent call's description starts with a bracketed prefix: `[Engineering] Build the payment API`. Any name in any language works, and `［ ］` and `【 】` brackets work too. A call without a prefix is filed under General Affairs. The defaults are Engineering, Research, QA, Docs, Design and Infra, and the Chairman opens new ones when nothing fits.
+The company is CEO > [affiliate] > division > [office] > team > employees and interns. The parts in brackets are optional and appear only when used.
 
-**Divisions and teams.** A department can grow into a division: `[Engineering/Backend] ...`, `[Engineering/Frontend] ...`. There are at most two levels; anything deeper is folded into the team name. Work that doesn't conflict runs in parallel with more hires; conflicting work goes to one employee in order.
+**Prefixes.** Every Agent call's description starts with a bracketed prefix. Any name in any language works, and `［ ］` and `【 】` brackets work too. A call without a prefix is filed under General Affairs. The defaults are Engineering, Research, QA, Docs, Design and Infra, and the Chairman opens new ones when nothing fits.
 
-**Icons.** Known departments get a fixed icon in every language: 💻 engineering, 🔍 research, 🧪 QA, 📝 docs, 🎨 design, 🔧 infra, 📋 general affairs. Other departments get a stable icon from a pool, picked by name. A team shows an icon only when its name names a default department.
+| Prefix | Meaning |
+| --- | --- |
+| `[Engineering]` | a department (a single-level division) |
+| `[Engineering/Backend]` | a division and a team |
+| `[Engineering/Platform/Backend]` | a division, an office and a team |
+| `[@payments-api/Engineering/Backend]` | the same inside an affiliate (its own product or repo); `affiliate:payments-api/…` works too |
+
+Parts past the team are folded into the team name. When a team and an office share a name, `[Engineering/Platform/*]` names the office. Work that doesn't conflict runs in parallel with more hires; conflicting work goes to one employee in order.
+
+**Staff functions.** Six units report straight to the CEO and are drawn as chips on the CEO's trunk and as a Staff column: 📐 Planning (turns big orders into a task list), 🧾 HR (reviews HR proposals), 🛂 Audit (QA and security, cross-checks every division and all partner output), 🧰 Shared Services (infra and docs for everyone), 🔬 R&D Center (research) and 🛒 Procurement (owns partner engagements). They take their name in any of the four languages (`[HR]`, `[인사팀]` …) and may hold teams (`[HR/Recruiting]`). They never sit under an affiliate.
+
+**Icons.** Known departments get a fixed icon in every language: 💻 engineering, 🔍 research, 🧪 QA, 📝 docs, 🎨 design, 🔧 infra, 📋 general affairs. Other departments get a stable icon from a pool, picked by name. An affiliate is drawn as a `╞═ 🏢 name ═╡` band and an office as a `▸ name` label.
 
 **Names.** Employees get names in your language (Alex, 민준, 佐藤, 王伟 ...), and keep them.
 
-**Team Lead and Head.** The highest-ranked employee in a team is its Lead (the earliest hire wins ties). The highest-ranked across a division's teams is its Head. The Chairman can pick one explicitly with `(lead)` or `(head)` after the prefix; `(팀장)`, `(부서장)`, `(リーダー)`, `(部門長)`, `(组长)` and `(部门负责人)` work too. The badge only appears when there is someone to lead.
+**Positions.** A title is not a position. The Chairman marks one right after the prefix, e.g. `[Engineering/Backend] (Team Lead) Build the API`; markers work in any language. Any title may hold any position, and the last one marked in a unit wins. Unmarked, the office picks the highest title (the earliest hire wins ties), and a holder shows only its highest position:
 
-**Interns.** Leads and Heads decide when to hire interns and when to let them go; the Chairman hires one only when a lead asks. Interns hang under their lead as `↳ Intern`, are counted apart ("2 interns used"), and vanish from the chart a few seconds after they finish. An intern is hired only for a small, self-contained, disposable task (lookups, searches, one-off checks, formatting) that a low rank and effort can handle, that touches no file someone else is editing, and whose output the lead reviews. Never for design decisions, shared or critical files, security, auth, payment or data deletion, or anything outward-facing. About 3 at once per lead. Interns may not hire.
+| Position | Marker | Picked automatically |
+| --- | --- | --- |
+| Team Lead | `(Team Lead)` or `(lead)` | a team's top regular, when it has 2+ regulars or interns |
+| Office Head | `(Office Head)` or `(office)` | an office's top regular, when it has 2+ teams |
+| Division Head | `(Division Head)` or `(head)` | a division's top regular, when it has 2+ teams |
+| President | `(President)` or `(president)` | an affiliate's top regular, when it has 2+ divisions |
+| Group Coordinator | `(Group Coordinator)` or `(coordinator)` | never; drawn above 2+ affiliates |
+
+The head of a staff unit shows a label that fits the unit (Head in English; 팀장, 실장 or 센터장 in Korean). The older markers `(팀장)`, `(부서장)`, `(リーダー)`, `(部門長)`, `(组长)` and `(部门负责人)` still work.
+
+**Interns.** Position holders, and the only regular of a unit, decide when to hire interns and when to let them go; the Chairman hires one only when a lead asks. The office appends a standard paragraph to a holder's prompt with the intern rules and its handoff note. Interns hang under their lead as `↳ Intern`, are counted apart ("2 interns used"), and vanish from the chart a few seconds after they finish. An intern is hired only for a small, self-contained, disposable task (lookups, searches, one-off checks, formatting) that a low title and effort can handle, that touches no file someone else is editing, and whose output the lead reviews. Never for design decisions, shared or critical files, security, auth, payment or data deletion, or anything outward-facing. At most 3 at work per lead. Interns may not hire, and they stay outside every approval line.
 
 ### Partner companies
 
-Other agent CLIs join as partner companies, not employees. Each one gets its own org chart, drawn beside ours when there is room and below it otherwise, and its staff have no rank or years. The Chairman engages a partner through the `Partner` tool for a second opinion, a different model family, a cross-check or extra capacity, and an employee reviews the answer before anyone trusts it. A partner CLI that an employee runs from its shell is tracked too.
+Other agent CLIs join as partner companies, not employees. Each one gets its own org chart, drawn beside ours when there is room and below it otherwise, and its staff have no title or years. The Chairman engages a partner through the `Partner` tool for a second opinion, a different model family, a cross-check or extra capacity.
+
+- Only the Chairman and Procurement members engage partners. The Chairman's own engagements are filed under Procurement, and the partner column's heading names the Procurement contact. Another employee's `Partner` call is refused, and so is a partner CLI it runs from its shell (see `committeeGate`). A Procurement member's shell run is tracked like a `Partner` call.
+- A delivered answer shows `🛂 review pending` until Audit reviews it: the answer ends with the hire to make, `[Audit] #p<seq> …`.
 
 | | Partners |
 | --- | --- |
@@ -138,10 +166,12 @@ The office is a company. Before anything else it is named after your project fol
 
 - **Reporting.** When an employee finishes, its report line appears under the header and 📨 marks the department, the team and the employee. The line above the prompt says who is reporting. Reports clear when you send your next message.
 - **Working marker.** `●` blinks while an employee or partner is working. `✓` is done, `✗` is failed.
-- **Rank emphasis.** Higher ranks stand out: Directors in `【 】`, Executives in `★ ★` with their own color.
+- **Title emphasis.** Higher titles stand out: Directors and VPs in `【 】`, SVPs in `☆ ☆` and EVPs in `★ ★` with their own color. The upper title of each band stands out more than the lower one.
+- **Desk.** Under the header, `📝 Awaiting approval #3 #5` lists items waiting for your decision, `👥 In committee #4 deploy` items the committee is still reviewing, and `🧾 HR review #6` HR items under review.
+- **Overload.** `↻N` counts re-engagements. `🚨` marks an employee re-engaged 4 or more times, or with 2 runs that failed or reported more than 60 lines (each run counts once).
 - **Centered.** The pane centers the chart, and uses a roomier layout when it has spare rows.
 - **Big pane.** Turning the mode on opens the org chart pane and asks for a large, full placement. The host decides the final size, so it may come out smaller. On resume, the pane reopens by itself only in the fullscreen layout.
-- **Status line.** `👔 Chairman mode` in the status line, and `👔 CHAIRMAN · 4 working · 3 departments · 🤖 Auto` above the prompt.
+- **Status line.** `👔 Chairman mode` in the status line, and `👔 CHAIRMAN · 4 working · 3 departments · 🤖 Auto` above the prompt, with `📝N` and `👥N` added while approvals are open.
 
 ## Commands
 
@@ -151,13 +181,41 @@ The office is a company. Before anything else it is named after your project fol
 | `/chairman off` | Turns it off, closes the pane and clears the demo. |
 | `/chairman status` | Prints the org chart as text. |
 | `/chairman auto [on\|off]` | Toggles autonomous mode (on by default). |
-| `/chairman fire <target>` | Fires employees. The target is a name, a department, `Division/Team`, `Department/Name`, `done`, `all` or a partner id. Working employees are stopped, and a lead's interns go with it. Firing a partner terminates its running contracts. Aliases: `해고`, `解雇`, `开除`. |
-| `/chairman disband <target> [--yes]` | Blows up a department or team: everyone is fired and it leaves the chart. It asks first when someone is still working or the target is a whole division; run it again with `--yes` (or `-y`, `yes`, `확인`, `確認`, `确认`) to go ahead. Disbanding a partner ends the partnership and removes it. Aliases: `폭파`, `解散`. |
+| `/chairman fire <target> [--yes]` | Fires employees. The target is a name, a unit path (`Division/Team`, `@affiliate`, a staff unit …), `Department/Name`, `done`, `all` or a partner id. It asks first when the target is a whole office, division, affiliate or staff unit, or more than one person, and when a partner still has live contracts. Working employees are stopped, and a lead's interns go with it. Aliases: `해고`, `解雇`, `开除`. |
+| `/chairman disband <target> [--yes]` | Blows up a unit: everyone is fired and it leaves the chart. It asks first when someone is still working or the target holds other units. Disbanding a partner ends the partnership and removes it. Aliases: `폭파`, `解散`. |
+| `/chairman approve <id> [note]`, `/chairman reject <id> [note]` | Decides an approval item (`#3` or `3`). The Chairman is told at once and acts on it. Aliases: `승인`/`반려`, `承認`/`却下`, `批准`/`驳回`. |
+| `/chairman approvals` | Lists open approval items. Aliases: `결재함`, `決裁`, `审批`. |
 | `/chairman partners` | Lists partner CLIs and whether each is available. |
 | `/chairman name <company>`, `/chairman name --auto` | Sets the company name yourself, or hands it back to the Chairman. |
 | `/chairman demo`, `/chairman demo off` | Fills the office with a sample (and turns the mode on), or clears it. |
 
-`done` and `all` also accept `완료`/`전체`, `完了`/`全員`, `完成`/`全部`. `partners`, `name` and `demo` have localized aliases too (`협력사`, `이름`, `데모` and so on).
+To confirm, run the same command again with `--yes` (or `-y`, `yes`, `확인`, `確認`, `确认`). `done` and `all` also accept `완료`/`전체`, `完了`/`全員`, `完成`/`全部`. `partners`, `name` and `demo` have localized aliases too (`협력사`, `이름`, `데모` and so on).
+
+## Approvals and safeguards
+
+**HR line.** A lead proposes a hire, rank raise, transfer, firing or reorganisation to the Chairman. The Chairman files it with the `Approval` tool (`open`), an HR member reviews it, and the Chairman records the verdict naming that reviewer.
+
+**Review committee.** Deleting data, deploying, publishing, force operations, rank raises and running more than 8 employees at once go to a committee: 2 to 4 reviewers of Senior Manager or above, from 2 or more divisions or staff units. The office refuses a verdict that breaks these rules and says what is missing.
+
+**Your decision.** A verdict puts the item on your desk (`📝 Awaiting approval`). The Chairman shows you the request, and you answer with `/chairman approve <id>` or `/chairman reject <id>`, optionally with a note. Only a command you type counts, and an HR or committee item can be decided only once its verdict is in. The decision reaches the Chairman with your next message ("go ahead" is enough).
+
+**Caps the office enforces.** Each refusal happens before anything changes:
+
+| Rule | Limit |
+| --- | --- |
+| employees at work per team (a single-level department or staff unit counts as a team) | 5 |
+| interns at work per lead | 3 |
+| employees at work at once | 8; more needs an approved `parallel` committee item (see below for how long it lasts) |
+| Chairman hires since your last message without a plan | 2; the 3rd waits until the Chairman files its plan with the `Brief` tool and tells you |
+| QA → fix rounds on one issue tag (`[Engineering/Backend] #login-500 fix`) | 3; the 4th hire or message is refused and escalated to you as an approval. Approving it resets the count, rejecting it keeps the block |
+
+**Risky employee commands.** An employee's shell command is refused until you approve a committee item of the matching category when it is `git push --force` (any `-f`/`--force*`), `git reset --hard origin…`, a push with `+ref`, `--mirror` or `--delete`, `git reset --hard` to a remote-tracking ref (`origin/…`, `upstream/…`, `@{u}`), `npm`/`pnpm`/`yarn`/`bun`/`cargo publish` (also through `npx`, `dlx` or `--registry`), `gh release create`/`upload`, or `rm -rf` / `find -delete` on `/`, `~`, `..` or any path outside the project (also after `cd`, and on an unresolved `$VAR`). The command is read the way a shell would: quotes, `bash -c`, `eval`, `$( … )`, subshells and wrappers such as `sudo`, `env`, `timeout`, `nohup` and `xargs` are unwrapped, and text inside quotes or heredocs is not mistaken for a command.
+
+An approved `parallel`, `delete`, `deploy`, `publish` or `force` item covers the Chairman's next turn (and any autonomous rounds in it) and lapses at your message after that turn. Set `committeeGate` to `prompt` to turn this gate off.
+
+This gate is a safety net, not a sandbox: it reads the command text, so a symlink, a script file or a program that deletes or publishes on its own is not caught.
+
+**Rotation.** When an employee gets the `🚨` mark, the Chairman is told once to have it write its handoff note, stop it and hire a fresh employee who starts from the note.
 
 ## Autonomous mode
 
@@ -173,9 +231,9 @@ It always asks first before **push, deploy, publish, deleting data, force operat
 Circuit breakers:
 
 - At most `autoMaxCycles` (default **5**) follow-up rounds in a row without new input from you. Then it stops and reports the Backlog. Your next message resets the count.
-- At most 3 QA → fix → re-QA loops on the same issue before it escalates to you.
+- At most 3 QA → fix rounds on one `#issue`; the office escalates the 4th to you.
 - Delegation depth is Chairman → employee → intern, never deeper. Partners are never chained without an employee reviewing in between.
-- Before a run with 3 or more hires it states a one-paragraph plan, then goes ahead.
+- Before its 3rd hire since your last message it files a one-paragraph plan with `Brief` and tells you, then goes ahead.
 
 With autonomous mode off, the Chairman only follows explicit instructions and suggests follow-ups.
 
@@ -193,9 +251,17 @@ Set these in `/config`, under the plugin's options.
 | --- | --- | --- |
 | `language` | `ko` | `auto`, `en`, `ko`, `ja` or `zh-CN`. `auto` follows the Claude Code language setting, then `LC_ALL`/`LC_MESSAGES`/`LANG`, else English. |
 | `autoMaxCycles` | `5` | Follow-up rounds in autonomous mode without new input before the Chairman stops. |
+| `committeeGate` | `enforce` | `enforce` refuses employees' risky shell commands until a committee item is approved, and partner CLIs run from the shell outside Procurement. `prompt` turns both checks off and leaves the rules to the Chairman's prompt. |
 | `enabledPartners` | empty | Comma-separated ids of opt-in partners to use anyway, e.g. `cursor,cline`. |
 | `partnerUnattended` | empty | Comma-separated ids (or `all`) that run with auto-approve flags. Dangerous; see above. |
 | `partnerTemplates` | empty | Add or override partner commands, one per line or separated by `;`: `id=command args {task}`, e.g. `codex=codex exec --skip-git-repo-check {task}`. |
+
+## Changes in 0.3.0
+
+- Titles follow the model and the effort (8 titles). The fable titles are now SVP and EVP, and "Chief of Staff" is gone: an unspecified model takes the Chairman's own, and an unknown one shows Unassigned.
+- Positions (Team Lead, Office Head, Division Head, President, Group Coordinator) are separate from titles.
+- A three-part prefix `[A/B/C]` now means division/office/team. In 0.2 the third part was folded into the team name.
+- New: affiliates, offices, staff functions, the Procurement rule for partners, Audit review of partner output, approvals, caps and the risky-command gate.
 
 ## Install
 
@@ -224,8 +290,9 @@ In the desktop app: **+** next to the prompt box → **Plugins** → **Add marke
 
 ## Limits
 
+- The risky-command gate reads command text only (see above); symlinks, script files and programs that act on their own are out of its reach.
 - While the mode is on, the main session's work tools (editing, shell, reading and searching code, web) are refused with "The Chairman does not do the work directly". Delegation and coordination tools still work, and employees' tool calls are never blocked.
-- Your own model and effort rules (CLAUDE.md, settings, explicit instructions) override the rank and years tables. The Chairman never hires a model or effort those rules forbid.
+- Your own model and effort rules (CLAUDE.md, settings, explicit instructions) override the title and years tables. The Chairman never hires a model or effort those rules forbid.
 - Subagents started while the mode is off are not recorded. The on/off state and the office survive mod reloads and session resumes.
 
 ## License

@@ -1,3 +1,5 @@
+import type { ChairmanApprovalCategory, ChairmanApprovalKind, ChairmanApprovalStatus, ChairmanVerdict } from '../types'
+
 export type Locale = 'en' | 'ko' | 'ja' | 'zh-CN'
 
 export const LOCALES: readonly Locale[] = ['en', 'ko', 'ja', 'zh-CN']
@@ -108,8 +110,35 @@ export type Strings = {
   companyAuto: (name: string) => string
   internsUsed: (n: number) => string
   positions: Readonly<Record<Position, string>>
-  leadParagraph: (unit: string, note: string, position: Position, of?: string) => string
+  leadParagraph: (unit: string, note: string, position: Position, of?: string, label?: string) => string
   soloNote: (unit: string) => string
+  staffHeads: Readonly<Record<StaffKey, string>>
+  approvalKinds: Readonly<Record<ChairmanApprovalKind, string>>
+  approvalCategories: Readonly<Record<ChairmanApprovalCategory, string>>
+  approvalStatuses: Readonly<Record<ChairmanApprovalStatus, string>>
+  verdicts: Readonly<Record<ChairmanVerdict, string>>
+  deskPending: string
+  deskCommittee: string
+  deskHr: string
+  approveWord: string
+  rejectWord: string
+  approvalCard: (id: number, head: string, subject: string, verdict: string, summary: string, reviewers: string) => string
+  approvedReply: (id: number) => string
+  rejectedReply: (id: number) => string
+  approvalNone: (id: string) => string
+  approvalClosed: (id: number, status: string) => string
+  approvalInReview: (id: number) => string
+  approvalUserOnly: string
+  approvalsTitle: string
+  approvalsEmpty: string
+  teamFull: (path: string, n: number) => string
+  internsFull: (n: number) => string
+  parallelFull: (n: number) => string
+  riskyBash: (category: string) => string
+  loopCap: (slug: string, id: number) => string
+  loopRejected: (slug: string) => string
+  briefFirst: string
+  partnerFireConfirm: (partner: string, n: number, command: string) => string
 }
 
 const EN_POSITIONS: Readonly<Record<Position, string>> = {
@@ -126,10 +155,10 @@ const JA_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '代表
 
 const ZH_POSITIONS: Readonly<Record<Position, string>> = { affiliateCeo: '总经理', divisionHead: '本部长', officeHead: '室主任', teamLead: '组长', coordinator: '总协调' }
 
-export function englishLeadParagraph(unit: string, note: string, position: Position, of = unit): string {
+export function englishLeadParagraph(unit: string, note: string, position: Position, of = unit, label = EN_POSITIONS[position]): string {
   const wide = position !== 'teamLead'
   return [
-    `You are the ${EN_POSITIONS[position]} of ${of}. You may hire interns for quick, disposable subtasks with the Agent tool, description "[${unit}] (intern) <task>", and decide when they leave. Review their output before use; you remain responsible.${wide ? ' You may do this across your whole unit ("[Division/Team] (intern) <task>") and dismiss interns your team leads hired.' : ''}`,
+    `You are the ${label} of ${of}. You may hire interns for quick, disposable subtasks with the Agent tool, description "[${unit}] (intern) <task>", and decide when they leave. Review their output before use; you remain responsible.${wide ? ' You may do this across your whole unit ("[Division/Team] (intern) <task>") and dismiss interns your team leads hired.' : ''}`,
     'Hire interns only under the Intern hiring criteria below. Interns report in the same short format as you.',
     `Handoff note: read ${note} before starting and update it before reporting. If the project's root .gitignore has no \`.chairman/\` line yet, add it first. Never commit the notes.`,
   ].join('\n')
@@ -144,7 +173,7 @@ const EN: Strings = {
   positionWord: 'position',
   sampleTask: 'Implement the login API',
   commandDescription: 'Chairman mode: this session only gives orders and delegates all work to employees (subagents)',
-  usage: 'Usage: /chairman [on|off|status|auto|partners|demo] · /chairman fire <name|department[/team]|partner|done|all> · /chairman disband <department[/team]|partner> [--yes] · /chairman name <company|--auto>',
+  usage: 'Usage: /chairman [on|off|status|auto|partners|demo|approvals] · /chairman fire <name|department[/team]|partner|done|all> [--yes] · /chairman disband <department[/team]|partner> [--yes] · /chairman approve|reject <id> [note] · /chairman name <company|--auto>',
   turnedOn:
     'Chairman mode is on. This session now only gives orders and delegates all work to department employees (subagents). Title = model and effort, years = effort. To turn it off: /chairman off',
   alreadyOn: 'Chairman mode is already on. Here is the current org chart.',
@@ -258,7 +287,7 @@ const EN: Strings = {
   internTag: 'Intern',
   internsUsed: n => `${n} ${n === 1 ? 'intern' : 'interns'} used`,
   positions: EN_POSITIONS,
-  leadParagraph: (unit, note, position, of) => englishLeadParagraph(unit, note, position, of),
+  leadParagraph: (unit, note, position, of, label) => englishLeadParagraph(unit, note, position, of, label),
   soloNote: unit =>
     [
       `You are the only regular in ${unit}, so you may hire interns with the Agent tool, description "[${unit}] (intern) <task>".`,
@@ -274,6 +303,45 @@ const EN: Strings = {
     `Firing ${target} fires ${n} ${n === 1 ? 'employee' : 'employees'} (${working} working). To go ahead: ${command}`,
   partnerDisbandConfirm: (partner, n, command) =>
     `Disbanding ${partner} terminates ${n} working ${n === 1 ? 'contract' : 'contracts'}. To go ahead: ${command}`,
+  staffHeads: { planning: 'Head', hr: 'Head', audit: 'Head', shared: 'Head', rnd: 'Head', procurement: 'Head' },
+  approvalKinds: { hr: 'HR', committee: 'Committee', escalation: 'Escalation' },
+  approvalCategories: { hire: 'hire', rank: 'rank', transfer: 'transfer', fire: 'fire', org: 'org', delete: 'delete', deploy: 'deploy', publish: 'publish', parallel: 'parallel', force: 'force' },
+  approvalStatuses: { review: 'in review', pending: 'awaiting you', approved: 'approved', rejected: 'rejected', withdrawn: 'withdrawn' },
+  verdicts: { approve: 'approve', reject: 'reject', split: 'split' },
+  deskPending: '📝 Awaiting approval',
+  deskCommittee: '👥 In committee',
+  deskHr: '🧾 HR review',
+  approveWord: 'approve',
+  rejectWord: 'reject',
+  approvalCard: (id, head, subject, verdict, summary, reviewers) =>
+    [
+      `📝 Approval request #${id} · ${head}`,
+      `Subject: ${subject}`,
+      `Verdict: ${verdict}${summary !== '' ? ` — ${summary}` : ''}`,
+      ...(reviewers !== '' ? [`Reviewers: ${reviewers}`] : []),
+      `Decide: /chairman approve ${id} [note] · /chairman reject ${id} [note]`,
+    ].join('\n'),
+  approvedReply: id => `✅ Approved #${id}.`,
+  rejectedReply: id => `⛔ Rejected #${id}.`,
+  approvalNone: id => `No approval item ${id}. See /chairman approvals.`,
+  approvalClosed: (id, status) => `#${id} is already ${status}.`,
+  approvalInReview: id => `#${id} is still under review. Decide it once the reviewers' verdict is in.`,
+  approvalUserOnly: 'Only the user can approve or reject, by typing the command.',
+  approvalsTitle: '📝 Approvals',
+  approvalsEmpty: 'No open approval items.',
+  teamFull: (path, n) => `${path} already has ${n} employees at work. Wait for one to finish, or split the work into a new team.`,
+  internsFull: n => `A lead may have at most ${n} interns at work. Wait for one to finish, then hire again.`,
+  parallelFull: n =>
+    `${n} employees are already at work. More in parallel needs an approved committee item (category parallel) through mcp__chairman__Approval; otherwise wait for someone to finish.`,
+  riskyBash: category =>
+    `This command needs committee approval (${category}). Do not run it or work around it; say in your report what you need and why. The Chairman takes it to the committee and the user.`,
+  loopCap: (slug, id) =>
+    `#${slug} has had 3 QA → fix rounds. No more hires or messages on it: the office escalated it to the user as approval #${id}. Tell the user what was tried and wait.`,
+  loopRejected: slug => `The user rejected more rounds on #${slug}. Do not assign it again; report what was tried.`,
+  briefFirst:
+    "Before your 3rd hire since the user's last message, call mcp__chairman__Brief with a one-paragraph plan (teams, titles and efforts, which files each owns) and tell the user; then hire again.",
+  partnerFireConfirm: (partner, n, command) =>
+    `Firing ${partner} terminates ${n} working ${n === 1 ? 'contract' : 'contracts'}. To go ahead: ${command}`,
   cycleNote: (n, max) =>
     n >= max
       ? `[Chairman] Autonomous cycle cap reached (${n}/${max} follow-up rounds without new user input). Do not assign new follow-up work: stop, report the Backlog and wait for the user.`
@@ -289,7 +357,7 @@ const KO: Strings = {
   positionWord: '직책',
   sampleTask: '로그인 API 구현',
   commandDescription: '사장 모드: 이 세션은 지시만 하고 모든 일을 직원(subagent)에게 맡깁니다',
-  usage: '사용법: /chairman [on|off|status|auto|partners|demo] · /chairman 해고 <이름|부서[/팀]|협력사|done|all> · /chairman 폭파 <부서[/팀]|협력사> [확인] · /chairman name <회사 이름|--auto>',
+  usage: '사용법: /chairman [on|off|status|auto|partners|demo|결재함] · /chairman 해고 <이름|부서[/팀]|협력사|done|all> [확인] · /chairman 폭파 <부서[/팀]|협력사> [확인] · /chairman 승인|반려 <번호> [메모] · /chairman name <회사 이름|--auto>',
   turnedOn:
     '사장 모드를 켰습니다. 이제 이 세션은 지시만 하고, 모든 일은 부서별 직원(subagent)에게 맡깁니다. 직급 = 모델과 effort, 연차 = effort. 끄려면 /chairman off',
   alreadyOn: '사장 모드가 이미 켜져 있습니다. 현재 조직도입니다.',
@@ -398,9 +466,9 @@ const KO: Strings = {
   internTag: '인턴',
   internsUsed: n => `인턴 ${n}명 거쳐감`,
   positions: KO_POSITIONS,
-  leadParagraph: (unit, note, position, of = unit) =>
+  leadParagraph: (unit, note, position, of = unit, label = KO_POSITIONS[position]) =>
     [
-      `당신은 ${of}의 ${KO_POSITIONS[position]}입니다. 빠르게 끝나는 일회성 하위 작업은 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있고, 언제 내보낼지는 당신이 정합니다. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.${position !== 'teamLead' ? ' 맡은 조직 전체에서 이렇게 할 수 있습니다. "[본부/팀] (인턴) 할 일"로 원하는 팀 아래에 두고, 팀장들이 고용한 인턴도 내보낼 수 있습니다.' : ''}`,
+      `당신은 ${of}의 ${label}입니다. 빠르게 끝나는 일회성 하위 작업은 Agent 도구로 description을 "[${unit}] (인턴) 할 일"로 써서 인턴을 고용할 수 있고, 언제 내보낼지는 당신이 정합니다. 인턴의 결과는 쓰기 전에 검토하세요. 책임은 당신에게 있습니다.${position !== 'teamLead' ? ' 맡은 조직 전체에서 이렇게 할 수 있습니다. "[본부/팀] (인턴) 할 일"로 원하는 팀 아래에 두고, 팀장들이 고용한 인턴도 내보낼 수 있습니다.' : ''}`,
       '인턴은 아래의 Intern hiring criteria를 지킬 때만 고용하세요. 인턴도 당신과 같은 짧은 형식으로 보고합니다.',
       `인수인계 노트: 시작 전에 ${note}를 읽고 보고 전에 갱신하세요. 프로젝트 루트의 .gitignore에 \`.chairman/\` 줄이 없으면 먼저 추가하세요. 노트는 커밋하지 않습니다.`,
     ].join('\n'),
@@ -417,6 +485,44 @@ const KO: Strings = {
   partnerGated: reason => `기본 설정이 안전하지 않음(${reason}): 쓰려면 partnerUnattended 옵션에 넣으세요`,
   fireConfirm: (target, n, working, command) => `${target}을(를) 해고하면 직원 ${n}명(근무중 ${working}명)이 해고됩니다. 계속하려면: ${command}`,
   partnerDisbandConfirm: (partner, n, command) => `${partner} 협력 관계를 폭파하면 진행 중인 계약 ${n}건이 해지됩니다. 계속하려면: ${command}`,
+  staffHeads: { planning: '팀장', hr: '팀장', audit: '실장', shared: '센터장', rnd: '센터장', procurement: '팀장' },
+  approvalKinds: { hr: '인사', committee: '심의위원회', escalation: '에스컬레이션' },
+  approvalCategories: { hire: '채용', rank: '승급', transfer: '전보', fire: '해고', org: '조직', delete: '삭제', deploy: '배포', publish: '공개', parallel: '병렬', force: '강제' },
+  approvalStatuses: { review: '검토 중', pending: '결재 대기', approved: '승인', rejected: '반려', withdrawn: '철회' },
+  verdicts: { approve: '승인', reject: '반려', split: '의견 갈림' },
+  deskPending: '📝 결재 대기',
+  deskCommittee: '👥 심의 중',
+  deskHr: '🧾 인사 검토',
+  approveWord: '승인',
+  rejectWord: '반려',
+  approvalCard: (id, head, subject, verdict, summary, reviewers) =>
+    [
+      `📝 결재 요청 #${id} · ${head}`,
+      `안건: ${subject}`,
+      `의견: ${verdict}${summary !== '' ? ` — ${summary}` : ''}`,
+      ...(reviewers !== '' ? [`심의: ${reviewers}`] : []),
+      `결정: /chairman 승인 ${id} [메모] · /chairman 반려 ${id} [메모]`,
+    ].join('\n'),
+  approvedReply: id => `✅ #${id} 승인했습니다.`,
+  rejectedReply: id => `⛔ #${id} 반려했습니다.`,
+  approvalNone: id => `결재 ${id}번이 없습니다. /chairman 결재함 에서 확인하세요.`,
+  approvalClosed: (id, status) => `#${id}은(는) 이미 ${status} 상태입니다.`,
+  approvalInReview: id => `#${id}은(는) 아직 검토 중입니다. 검토 의견이 나온 뒤에 결정하세요.`,
+  approvalUserOnly: '승인과 반려는 사용자가 명령을 직접 입력해야 합니다.',
+  approvalsTitle: '📝 결재함',
+  approvalsEmpty: '열린 결재가 없습니다.',
+  teamFull: (path, n) => `${path}에는 이미 근무중인 직원이 ${n}명입니다. 누군가 끝나기를 기다리거나 일을 새 팀으로 나누세요.`,
+  internsFull: n => `리드 한 명이 동시에 둘 수 있는 인턴은 ${n}명까지입니다. 인턴이 끝나면 다시 고용하세요.`,
+  parallelFull: n =>
+    `이미 직원 ${n}명이 근무중입니다. 더 병렬로 돌리려면 mcp__chairman__Approval로 심의위원회 안건(category parallel)을 올려 승인받아야 합니다. 아니면 누군가 끝나기를 기다리세요.`,
+  riskyBash: category =>
+    `심의위원회 승인이 필요한 명령입니다(${category}). 실행하거나 우회하지 말고, 무엇이 왜 필요한지 보고에 적으세요. 사장이 위원회와 사용자에게 올립니다.`,
+  loopCap: (slug, id) =>
+    `#${slug}은(는) 이미 QA → 수정을 3번 거쳤습니다. 더 고용하거나 메시지를 보내지 마세요. 사무실이 결재 #${id}로 사용자에게 올렸습니다. 시도한 내용을 사용자에게 알리고 기다리세요.`,
+  loopRejected: slug => `사용자가 #${slug}의 추가 수정을 반려했습니다. 다시 맡기지 말고 시도한 내용을 보고하세요.`,
+  briefFirst:
+    '사용자의 마지막 메시지 이후 세 번째로 고용하기 전에 mcp__chairman__Brief로 한 문단 계획(팀, 직급과 effort, 각자 맡을 파일)을 내고 사용자에게 알리세요. 그다음 다시 고용하세요.',
+  partnerFireConfirm: (partner, n, command) => `${partner}을(를) 해고하면 진행 중인 계약 ${n}건이 해지됩니다. 계속하려면: ${command}`,
   cycleNote: (n, max) =>
     n >= max
       ? `[사장] 자율 순환 상한에 도달했습니다(사용자 입력 없이 후속 ${n}/${max}회). 새 후속 작업을 맡기지 말고 멈춘 뒤 Backlog를 보고하고 사용자를 기다리세요.`
@@ -432,7 +538,7 @@ const JA: Strings = {
   positionWord: '職務',
   sampleTask: 'ログイン API の実装',
   commandDescription: '社長モード: このセッションは指示だけを出し、すべての仕事を社員(subagent)に任せます',
-  usage: '使い方: /chairman [on|off|status|auto|partners|demo] · /chairman 解雇 <名前|部署[/チーム]|協力会社|done|all> · /chairman 解散 <部署[/チーム]|協力会社> [確認] · /chairman name <社名|--auto>',
+  usage: '使い方: /chairman [on|off|status|auto|partners|demo|決裁] · /chairman 解雇 <名前|部署[/チーム]|協力会社|done|all> [確認] · /chairman 解散 <部署[/チーム]|協力会社> [確認] · /chairman 承認|却下 <番号> [メモ] · /chairman name <社名|--auto>',
   turnedOn:
     '社長モードをオンにしました。このセッションは指示だけを出し、すべての仕事を部署ごとの社員(subagent)に任せます。職位 = モデルと effort、年次 = effort。オフにするには /chairman off',
   alreadyOn: '社長モードはすでにオンです。現在の組織図です。',
@@ -541,9 +647,9 @@ const JA: Strings = {
   internTag: 'インターン',
   internsUsed: n => `インターン ${n}名`,
   positions: JA_POSITIONS,
-  leadParagraph: (unit, note, position, of = unit) =>
+  leadParagraph: (unit, note, position, of = unit, label = JA_POSITIONS[position]) =>
     [
-      `あなたは${of}の${JA_POSITIONS[position]}です。すぐ終わる使い捨ての小さな作業は、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇え、いつ外すかはあなたが決めます。インターンの成果は使う前に確認してください。責任はあなたにあります。${position !== 'teamLead' ? ' 担当する組織全体でこれができます。「[本部/チーム] (インターン) タスク」で好きなチームの下に置き、リーダーたちが雇ったインターンを外すこともできます。' : ''}`,
+      `あなたは${of}の${label}です。すぐ終わる使い捨ての小さな作業は、Agent ツールで description を「[${unit}] (インターン) タスク」としてインターンを雇え、いつ外すかはあなたが決めます。インターンの成果は使う前に確認してください。責任はあなたにあります。${position !== 'teamLead' ? ' 担当する組織全体でこれができます。「[本部/チーム] (インターン) タスク」で好きなチームの下に置き、リーダーたちが雇ったインターンを外すこともできます。' : ''}`,
       'インターンは下の Intern hiring criteria を満たすときだけ雇ってください。インターンもあなたと同じ短い形式で報告します。',
       `引き継ぎノート: 始める前に ${note} を読み、報告の前に更新してください。プロジェクト直下の .gitignore に \`.chairman/\` の行がなければ先に追加してください。ノートはコミットしません。`,
     ].join('\n'),
@@ -560,6 +666,44 @@ const JA: Strings = {
   partnerGated: reason => `既定の設定が安全ではありません(${reason}): 使うには partnerUnattended オプションに入れてください`,
   fireConfirm: (target, n, working, command) => `${target} を解雇すると社員 ${n}名(勤務中 ${working}名)が解雇されます。続けるには: ${command}`,
   partnerDisbandConfirm: (partner, n, command) => `${partner} との協力関係を解散すると進行中の契約 ${n}件が解除されます。続けるには: ${command}`,
+  staffHeads: { planning: '部門長', hr: '部門長', audit: '室長', shared: 'センター長', rnd: 'センター長', procurement: '部門長' },
+  approvalKinds: { hr: '人事', committee: '審議委員会', escalation: 'エスカレーション' },
+  approvalCategories: { hire: '採用', rank: '昇格', transfer: '異動', fire: '解雇', org: '組織', delete: '削除', deploy: 'デプロイ', publish: '公開', parallel: '並列', force: '強制' },
+  approvalStatuses: { review: '審査中', pending: '決裁待ち', approved: '承認', rejected: '却下', withdrawn: '取り下げ' },
+  verdicts: { approve: '承認', reject: '却下', split: '意見が割れた' },
+  deskPending: '📝 決裁待ち',
+  deskCommittee: '👥 審議中',
+  deskHr: '🧾 人事審査',
+  approveWord: '承認',
+  rejectWord: '却下',
+  approvalCard: (id, head, subject, verdict, summary, reviewers) =>
+    [
+      `📝 決裁依頼 #${id} · ${head}`,
+      `案件: ${subject}`,
+      `意見: ${verdict}${summary !== '' ? ` — ${summary}` : ''}`,
+      ...(reviewers !== '' ? [`審議: ${reviewers}`] : []),
+      `決定: /chairman 承認 ${id} [メモ] · /chairman 却下 ${id} [メモ]`,
+    ].join('\n'),
+  approvedReply: id => `✅ #${id} を承認しました。`,
+  rejectedReply: id => `⛔ #${id} を却下しました。`,
+  approvalNone: id => `決裁 ${id} はありません。/chairman 決裁 で確認してください。`,
+  approvalClosed: (id, status) => `#${id} はすでに${status}です。`,
+  approvalInReview: id => `#${id} はまだ審査中です。審査の意見が出てから決めてください。`,
+  approvalUserOnly: '承認と却下はユーザーがコマンドを入力したときだけできます。',
+  approvalsTitle: '📝 決裁箱',
+  approvalsEmpty: '未決の決裁はありません。',
+  teamFull: (path, n) => `${path} ではすでに ${n}名が勤務中です。誰かが終わるのを待つか、仕事を新しいチームに分けてください。`,
+  internsFull: n => `リーダー一人が同時に持てるインターンは ${n}名までです。インターンが終わってから雇ってください。`,
+  parallelFull: n =>
+    `すでに ${n}名が勤務中です。さらに並列で動かすには mcp__chairman__Approval で審議委員会の案件(category parallel)を通して承認を得てください。そうでなければ誰かが終わるのを待ってください。`,
+  riskyBash: category =>
+    `審議委員会の承認が必要なコマンドです(${category})。実行も回避もせず、何がなぜ必要かを報告に書いてください。社長が委員会とユーザーに上げます。`,
+  loopCap: (slug, id) =>
+    `#${slug} はすでに QA → 修正を3回繰り返しました。これ以上の採用やメッセージはできません。事務所が決裁 #${id} としてユーザーに上げました。試したことをユーザーに伝えて待ってください。`,
+  loopRejected: slug => `ユーザーが #${slug} の追加の修正を却下しました。もう任せず、試したことを報告してください。`,
+  briefFirst:
+    'ユーザーの最後のメッセージ以降に3人目を採用する前に、mcp__chairman__Brief で1段落の計画(チーム、職位と effort、各自が受け持つファイル)を出してユーザーに伝えてください。そのあと採用し直してください。',
+  partnerFireConfirm: (partner, n, command) => `${partner} を解雇すると進行中の契約 ${n}件が解除されます。続けるには: ${command}`,
   cycleNote: (n, max) =>
     n >= max
       ? `[社長] 自律サイクルの上限に達しました(ユーザー入力なしの後続 ${n}/${max} 回)。新しい後続作業は出さず、止まって Backlog を報告し、ユーザーを待ってください。`
@@ -575,7 +719,7 @@ const ZH_CN: Strings = {
   positionWord: '职务',
   sampleTask: '实现登录 API',
   commandDescription: '董事长模式：本会话只下达指示，所有工作都交给员工(subagent)',
-  usage: '用法：/chairman [on|off|status|auto|partners|demo] · /chairman 开除 <名字|部门[/小组]|合作伙伴|done|all> · /chairman 解散 <部门[/小组]|合作伙伴> [确认] · /chairman name <公司名|--auto>',
+  usage: '用法：/chairman [on|off|status|auto|partners|demo|审批] · /chairman 开除 <名字|部门[/小组]|合作伙伴|done|all> [确认] · /chairman 解散 <部门[/小组]|合作伙伴> [确认] · /chairman 批准|驳回 <编号> [备注] · /chairman name <公司名|--auto>',
   turnedOn:
     '已开启董事长模式。本会话现在只下达指示，所有工作都交给各部门的员工(subagent)。职级 = 模型和 effort，工龄 = effort。关闭请用 /chairman off',
   alreadyOn: '董事长模式已经开启。以下是当前的组织架构图。',
@@ -674,9 +818,9 @@ const ZH_CN: Strings = {
   internTag: '实习生',
   internsUsed: n => `用过实习生 ${n} 人`,
   positions: ZH_POSITIONS,
-  leadParagraph: (unit, note, position, of = unit) =>
+  leadParagraph: (unit, note, position, of = unit, label = ZH_POSITIONS[position]) =>
     [
-      `你是${of}的${ZH_POSITIONS[position]}。很快能做完的一次性小任务，你可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"，什么时候让他们走由你决定。实习生的产出用之前先审查，责任仍在你。${position !== 'teamLead' ? '你可以在所管的整个组织这样做：用"[部门/小组] (实习生) 任务"把实习生放在任意小组下，也可以辞退组长们招的实习生。' : ''}`,
+      `你是${of}的${label}。很快能做完的一次性小任务，你可以用 Agent 工具招实习生，description 写成"[${unit}] (实习生) 任务"，什么时候让他们走由你决定。实习生的产出用之前先审查，责任仍在你。${position !== 'teamLead' ? '你可以在所管的整个组织这样做：用"[部门/小组] (实习生) 任务"把实习生放在任意小组下，也可以辞退组长们招的实习生。' : ''}`,
       '只在符合下面的 Intern hiring criteria 时才招实习生。实习生也按和你一样的简短格式汇报。',
       `交接笔记：开始前先读 ${note}，汇报前更新它。如果项目根目录的 .gitignore 里还没有 \`.chairman/\` 这一行，先加上。笔记永不提交。`,
     ].join('\n'),
@@ -693,6 +837,43 @@ const ZH_CN: Strings = {
   partnerGated: reason => `默认设置不安全(${reason})：要使用请把它加入 partnerUnattended 选项`,
   fireConfirm: (target, n, working, command) => `开除 ${target} 会开除 ${n} 名员工(其中 ${working} 人在工作)。确认请输入：${command}`,
   partnerDisbandConfirm: (partner, n, command) => `解散与 ${partner} 的合作会终止 ${n} 份进行中的合同。确认请输入：${command}`,
+  staffHeads: { planning: '部长', hr: '部长', audit: '室主任', shared: '中心主任', rnd: '中心主任', procurement: '部长' },
+  approvalKinds: { hr: '人事', committee: '审议委员会', escalation: '上报' },
+  approvalCategories: { hire: '招聘', rank: '晋升', transfer: '调岗', fire: '开除', org: '组织', delete: '删除', deploy: '部署', publish: '发布', parallel: '并行', force: '强制' },
+  approvalStatuses: { review: '审议中', pending: '待审批', approved: '已批准', rejected: '已驳回', withdrawn: '已撤回' },
+  verdicts: { approve: '批准', reject: '驳回', split: '意见分歧' },
+  deskPending: '📝 待审批',
+  deskCommittee: '👥 审议中',
+  deskHr: '🧾 人事审核',
+  approveWord: '批准',
+  rejectWord: '驳回',
+  approvalCard: (id, head, subject, verdict, summary, reviewers) =>
+    [
+      `📝 审批申请 #${id} · ${head}`,
+      `事项：${subject}`,
+      `意见：${verdict}${summary !== '' ? ` — ${summary}` : ''}`,
+      ...(reviewers !== '' ? [`审议：${reviewers}`] : []),
+      `决定：/chairman 批准 ${id} [备注] · /chairman 驳回 ${id} [备注]`,
+    ].join('\n'),
+  approvedReply: id => `✅ 已批准 #${id}。`,
+  rejectedReply: id => `⛔ 已驳回 #${id}。`,
+  approvalNone: id => `没有编号为 ${id} 的审批。用 /chairman 审批 查看。`,
+  approvalClosed: (id, status) => `#${id} 已经是${status}状态。`,
+  approvalInReview: id => `#${id} 还在审核中。等审核意见出来后再决定。`,
+  approvalUserOnly: '只有用户亲自输入命令才能批准或驳回。',
+  approvalsTitle: '📝 审批箱',
+  approvalsEmpty: '没有待处理的审批。',
+  teamFull: (path, n) => `${path} 已有 ${n} 名员工在工作。等有人完成，或把工作拆到一个新小组。`,
+  internsFull: n => `每位负责人同时最多带 ${n} 名实习生。等实习生完成后再招。`,
+  parallelFull: n =>
+    `已有 ${n} 名员工在工作。要并行更多人，需通过 mcp__chairman__Approval 提交审议委员会事项(category parallel)并获批准；否则等有人完成。`,
+  riskyBash: category =>
+    `这条命令需要审议委员会批准(${category})。不要执行也不要绕过；在汇报里写明需要什么、为什么。董事长会提交委员会和用户。`,
+  loopCap: (slug, id) =>
+    `#${slug} 已经历 3 轮 QA → 修复。不能再为它招人或发消息：办公室已把它作为审批 #${id} 上报给用户。告诉用户尝试过什么，然后等待。`,
+  loopRejected: slug => `用户驳回了 #${slug} 的更多轮次。不要再分派，汇报尝试过什么。`,
+  briefFirst: '自用户上一条消息以来招第 3 个人之前，先用 mcp__chairman__Brief 提交一段计划(小组、职级和 effort、各自负责的文件)并告诉用户，然后再招。',
+  partnerFireConfirm: (partner, n, command) => `开除 ${partner} 会终止 ${n} 份进行中的合同。确认请输入：${command}`,
   cycleNote: (n, max) =>
     n >= max
       ? `[董事长] 已达到自主循环上限(无新用户输入的后续 ${n}/${max} 轮)。不要再分派新的后续工作：停下，汇报 Backlog，等待用户。`
@@ -758,12 +939,12 @@ Hard limits: stay within the user's goal and project; ask first before anything 
 
 Circuit breakers:
 - At most ${maxCycles} consecutive follow-up rounds without new user input. When the office says the cap is reached, stop assigning work, report the Backlog and wait for the user.
-- At most 3 QA → fix → re-QA loops on one issue; then escalate it to the user with what was tried.
+- At most 3 QA → fix rounds per \`#issue\` (the office escalates the 4th).
 The user turns it off with \`/chairman auto\`.`
 }
 
 export function noteOf(unit: string): string {
-  return `.chairman/${unit}.md`
+  return unit.endsWith('/*') ? `.chairman/${unit.slice(0, -2)}.office.md` : `.chairman/${unit}.md`
 }
 
 export function internCriteria(s: Strings): string {
@@ -771,22 +952,25 @@ export function internCriteria(s: Strings): string {
 Hire an intern only when ALL of these hold: the subtask is small and self-contained (minutes of work, one clear output); it is disposable, with no ownership after it returns; it touches no file another employee is editing; ${s.titles.associate} (haiku) or ${s.titles.manager} (sonnet) with ${s.years.low} to ${s.years.medium} is enough, within the user's model rules; you review the output before using it.
 Typical: lookups, grep or search sweeps, reading and summarizing a doc or page, a one-off check or reproduction, formatting or renaming lists, boilerplate you will edit.
 Do NOT hire an intern for: design decisions or judgement across the codebase; edits to shared or critical files; security, auth, payment or data-deletion work; anything outward-facing (push, deploy, messages); work needing context a short prompt cannot give; work that will need follow-ups (a regular employee's job).
-Limits: at most about 3 concurrent interns at a time; dismiss each with TaskStop as soon as its output is used; if its task grows, stop it and ask the Chairman for a regular employee instead.`
+Limits: at most 3 interns at work at a time (2–3 is best; the office refuses a 4th); dismiss each with TaskStop as soon as its output is used; if its task grows, stop it and ask the Chairman for a regular employee instead.`
 }
 
 export const REPORT_FORMAT =
   'Report format: end with a SHORT report of about 15 lines: Conclusion; Files changed (paths); Open issues; Evidence (paths, commands, line refs). Put anything longer in a file and cite its path.'
 
-export function leadBrief(locale: Locale, unit: string, position: Position, of?: string): string {
+export const LEAD_RULES =
+  'Team rules: keep 3–5 direct reports and ask the Chairman to split the team beyond that. Rotation: when you have been re-engaged many times or a run failed, update your handoff note first so a fresh employee can take over from it.'
+
+export function leadBrief(locale: Locale, unit: string, position: Position, of?: string, label?: string): string {
   const s = stringsOf(locale)
-  return `${s.leadParagraph(unit, noteOf(unit), position, of)}\n\n${internCriteria(s)}`
+  return `${s.leadParagraph(unit, noteOf(unit), position, of, label)}\n\n${internCriteria(s)}\n\n${LEAD_RULES}`
 }
 
-export type SpawnRole = { unit: string; position: Position; of?: string } | { unit: string; solo: true }
+export type SpawnRole = { unit: string; position: Position; of?: string; label?: string } | { unit: string; solo: true }
 
 export function spawnAddendum(locale: Locale, role?: SpawnRole): string {
   if (role === undefined) return REPORT_FORMAT
-  const head = 'position' in role ? leadBrief(locale, role.unit, role.position, role.of) : stringsOf(locale).soloNote(role.unit)
+  const head = 'position' in role ? leadBrief(locale, role.unit, role.position, role.of, role.label) : stringsOf(locale).soloNote(role.unit)
   return `${head}\n\n${REPORT_FORMAT}`
 }
 
@@ -832,6 +1016,16 @@ function contextSection(): string {
 1. Report format. Every employee, partner reviewer and intern ends with a SHORT report of about 15 lines (Conclusion; Files changed; Open issues; Evidence); anything longer goes into a file, cited by path. The office appends this to every employee's prompt. Ask for a re-report when one is bloated, and never pull raw logs or code into your own context.
 2. Handoff files. Each team keeps a note at \`.chairman/<division>/<team>.md\` in the project root (\`.chairman/<department>.md\` for a single-level department): goal, decisions, key files, gotchas, next steps. Employees read it before starting and update it before reporting; tell them in their prompt. Before the first note in a project, have an employee add a \`.chairman/\` line to that project's root .gitignore (create the file if missing), without asking. Notes are never committed.
 3. Keep specialists. For follow-up work in the same area, re-engage the existing employee with SendMessage instead of hiring anew, unless it is fired or done for good, its context is exhausted, or the task needs another title.`
+}
+
+function approvalSection(s: Strings, unit: string): string {
+  const n = s.staffNames
+  return `## Approvals (\`mcp__chairman__Approval\`: open → verdict → user)
+| item | reviewers |
+| --- | --- |
+| HR: hire, rank, transfer, fire, org (a lead proposes to you) | a ${n.hr} member |
+| committee: delete, deploy, publish, force, rank raise, >8 at work | 2–4 of ${s.titles['senior-manager']}+ from 2+ divisions or staff units |
+A verdict puts it on the user's desk: show its text, wait for \`/chairman approve\` or \`reject\`, then act on the office's note. The office refuses past 5 working per team, 3 interns per lead, 8 working regulars without an approved \`parallel\` item, and employees' risky Bash (force push, publish, release, \`rm -rf\` outside the project) without an approved item. Tag a fix loop \`[${unit}] #login-500 …\`; the 4th call on a tag goes to the user.`
 }
 
 export type SectionPartner = { id: string; displayName: string; vendor: string }
@@ -900,7 +1094,9 @@ ${companySection(s)}
 
 ## Safeguards
 - Delegation depth: you → employee → intern, never deeper. Interns and employees without a position may not hire. Never hand a partner's work to another partner without an employee reviewing it first.
-- Before a multi-team or autonomous run with 3 or more hires, give the user a one-paragraph plan (teams, titles and efforts, which files each owns), then proceed without waiting unless something needs the user's decision.
+- Before your 3rd hire since the user's last message, call \`mcp__chairman__Brief\` with a one-paragraph plan (teams, titles and efforts, files each owns) and tell the user; proceed unless the user must decide.
+
+${approvalSection(s, unit)}
 
 ${autonomySection(auto, maxCycles)}
 
