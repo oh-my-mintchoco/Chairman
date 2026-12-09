@@ -8,7 +8,7 @@ const DONE_WORDS: ReadonlySet<string> = new Set(['done', '완료', '完了', '�
 const ALL_WORDS: ReadonlySet<string> = new Set(['all', '전체', '全員', '全部', '所有'])
 
 export type Match =
-  | { kind: 'members'; members: ChairmanEmployee[]; isGroup: boolean }
+  | { kind: 'members'; members: ChairmanEmployee[]; isGroup: boolean; isUnit?: boolean }
   | { kind: 'ambiguous'; members: ChairmanEmployee[] }
   | { kind: 'none' }
 
@@ -34,9 +34,14 @@ function inUnit(one: ChairmanEmployee, path: string): boolean {
   return inPath(norm(pathOf(one)), path)
 }
 
-function membersAt(list: readonly ChairmanEmployee[], path: string): ChairmanEmployee[] {
+function unitAt(list: readonly ChairmanEmployee[], path: string): { members: ChairmanEmployee[]; isUnit: boolean } {
   const exact = list.filter(one => inUnit(one, path))
-  return exact.length > 0 || !isTeamPath(path) ? exact : list.filter(one => inUnit(one, `${path}/${OFFICE_MARK}`))
+  if (exact.length > 0 || !isTeamPath(path)) return { members: exact, isUnit: !isTeamPath(path) }
+  return { members: list.filter(one => inUnit(one, `${path}/${OFFICE_MARK}`)), isUnit: true }
+}
+
+function membersAt(list: readonly ChairmanEmployee[], path: string): ChairmanEmployee[] {
+  return unitAt(list, path).members
 }
 
 export function matchFire(staff: readonly ChairmanEmployee[], target: string): Match {
@@ -44,10 +49,10 @@ export function matchFire(staff: readonly ChairmanEmployee[], target: string): M
   const key = norm(target)
   if (key === '') return { kind: 'none' }
   if (DONE_WORDS.has(key)) return { kind: 'members', members: active.filter(one => one.status === 'done' || one.status === 'failed'), isGroup: false }
-  if (ALL_WORDS.has(key)) return { kind: 'members', members: active, isGroup: true }
+  if (ALL_WORDS.has(key)) return { kind: 'members', members: active, isGroup: true, isUnit: true }
   const path = normPath(target)
-  const byPath = membersAt(active, path)
-  if (byPath.length > 0) return { kind: 'members', members: byPath, isGroup: true }
+  const byPath = unitAt(active, path)
+  if (byPath.members.length > 0) return { kind: 'members', members: byPath.members, isGroup: true, isUnit: byPath.isUnit }
   const byName = active.filter(one => norm(one.name ?? '') === key)
   if (byName.length === 1) return { kind: 'members', members: byName, isGroup: false }
   if (byName.length > 1) return { kind: 'ambiguous', members: byName }

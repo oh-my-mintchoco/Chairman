@@ -6,9 +6,11 @@ import {
   companyTitle,
   displayWidth,
   isIntern,
+  isOverloaded,
   joinPath,
   latestReports,
   partnerName,
+  positionLabel,
   positionsOf,
   splitPath,
   titleKeyOf,
@@ -273,14 +275,19 @@ export function floorPriority(floor: Floor, ctx: Ctx): number {
   return flags.done ? 1 : 0
 }
 
+const OVERLOAD_MARK = '🚨'
+
+const OVERLOAD: ChartStyle = { color: 'warning', bold: true }
+
 function nameSegs(out: Out, one: ChairmanEmployee, ctx: Ctx): Out {
   const key = titleKeyOf(one)
   const style = titleStyleOf(key)
   if (one.name !== undefined && one.name !== '') out.add(one.name, style.name).add(' ')
   out.add(one.rank, style.rank)
   const position = ctx.positions.get(one.id)
-  if (position !== undefined) out.add(' · ').add(stringsOf(ctx.locale).positions[position], { ...style.rank, bold: true })
+  if (position !== undefined) out.add(' · ').add(positionLabel(position, one, stringsOf(ctx.locale)), { ...style.rank, bold: true })
   if ((one.reengaged ?? 0) > 0) out.add(' ').add(`↻${one.reengaged ?? 0}`, { color: 'suggestion' })
+  if (isOverloaded(one)) out.add(' ').add(OVERLOAD_MARK, OVERLOAD)
   return out
 }
 

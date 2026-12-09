@@ -126,6 +126,15 @@ describe('building', () => {
     face.rows.forEach((row, i) => expect(displayWidth(row.text)).toBe(displayWidth(clawd.rows[i]?.text ?? '')))
   })
 
+  test('an overloaded employee wears the 🚨 mark and the lobby desk shows approvals', () => {
+    const office = officeOf([person('1', 'QA팀', 'working', '과장', { reengaged: 4 })])
+    const tower = draw(office, 100, 60, { desk: [[{ text: '📝 결재 대기 #1' }]], deskSummary: '📝 결재 1' })
+    const text = tower.rows.map(row => row.text).join('\n')
+    expect(text).toContain('직원1 과장 ↻4 🚨')
+    expect(text).toMatch(/│ {2}📝 결재 대기 #1/)
+    expect(text).toContain('📝 결재 1')
+  })
+
   test('people who left work are counted on their room and hidden from it', () => {
     const office = officeOf([person('1', 'QA팀', 'done'), person('2', 'QA팀', 'done')])
     const tower = draw(office, 100, 60, { off: new Set(['1']) })
@@ -265,6 +274,7 @@ const RUN = { command: 'chairman', origin: { kind: 'composer' }, presentation: {
 async function begin($: Engine) {
   await $.session.start({ cwd: '/x/acme', surface: 'terminal', isInteractive: true })
   await $.command.run({ ...RUN, args: 'on' })
+  await $.tool.call({ tool: 'mcp__chairman__Brief', plan: 'test plan' } as never)
 }
 
 async function hire($: Engine, description: string, model: string, id: string) {
@@ -370,7 +380,9 @@ describe('pane', () => {
     const ui = await mount($)
     await hire($, '[QA팀] 회귀', 'sonnet', 'q')
     await clock.advance(5000)
-    await $.command.run({ ...RUN, args: 'fire QA팀' })
+    const asked = await $.command.run({ ...RUN, args: 'fire QA팀' })
+    const confirm = /\/chairman (\S+ .+)$/m.exec(asked.text ?? '')?.[1]
+    if (confirm !== undefined) await $.command.run({ ...RUN, args: confirm })
     let boxed = false
     for (let i = 0; i < 40 && !boxed; i++) {
       await clock.advance(60)

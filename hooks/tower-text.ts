@@ -14,6 +14,7 @@ export type TowerText = {
   interns: (n: number) => string
   reportsIn: (n: number) => string
   reportsShort: (n: number) => string
+  desk: (n: number) => string
   lobby: string
   mailbox: string
   mailEmpty: string
@@ -76,6 +77,7 @@ const KO: TowerText = {
   interns: n => `인턴 ${n}`,
   reportsIn: n => `📨 보고 ${n}건`,
   reportsShort: n => `📨 보고 ${n}`,
+  desk: n => `📝 결재 ${n}`,
   lobby: '로비',
   mailbox: '우편함',
   mailEmpty: '비어 있음',
@@ -138,6 +140,7 @@ const EN: TowerText = {
   interns: n => `interns ${n}`,
   reportsIn: n => `📨 ${n} ${n === 1 ? 'report' : 'reports'}`,
   reportsShort: n => `📨 ${n}`,
+  desk: n => `📝 ${n}`,
   lobby: 'Lobby',
   mailbox: 'Mailbox',
   mailEmpty: 'empty',
@@ -200,6 +203,7 @@ const JA: TowerText = {
   interns: n => `インターン ${n}`,
   reportsIn: n => `📨 報告 ${n}件`,
   reportsShort: n => `📨 報告 ${n}`,
+  desk: n => `📝 決裁 ${n}`,
   lobby: 'ロビー',
   mailbox: '郵便受け',
   mailEmpty: '空',
@@ -262,6 +266,7 @@ const ZH: TowerText = {
   interns: n => `实习生 ${n}`,
   reportsIn: n => `📨 汇报 ${n} 条`,
   reportsShort: n => `📨 汇报 ${n}`,
+  desk: n => `📝 审批 ${n}`,
   lobby: '大堂',
   mailbox: '信箱',
   mailEmpty: '空',

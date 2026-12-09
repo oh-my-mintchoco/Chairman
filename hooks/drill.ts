@@ -1,7 +1,7 @@
 import type { ChairmanEmployee, ChairmanOffice, ChairmanWorkAction, ChairmanWorkEntry } from '../types'
 import { bigFigure, mini } from './avatar'
 import type { AvatarKit, Mood } from './avatar'
-import { companyTitle, displayWidth, isIntern, joinPath, latestReports, splitPath, titleKeyOf, titleStyleOf, titleText, titleOf, truncate, truncateSegments } from './chart'
+import { companyTitle, displayWidth, isIntern, isOverloaded, joinPath, positionLabel, latestReports, splitPath, titleKeyOf, titleStyleOf, titleText, titleOf, truncate, truncateSegments } from './chart'
 import type { ChartStyle } from './chart'
 import { stringsOf } from './i18n'
 import type { Locale } from './i18n'
@@ -123,13 +123,17 @@ function statusSegs(one: ChairmanEmployee, input: DrillInput, off: boolean): Seg
 function roleText(one: ChairmanEmployee, plan: Plan, input: DrillInput, team?: string): string {
   const position = plan.positions.get(one.id)
   const t = towerText(input.locale)
-  const role = position !== undefined ? stringsOf(input.locale).positions[position] : t.member
+  const role = position !== undefined ? positionLabel(position, one, stringsOf(input.locale)) : t.member
   return team === undefined ? `${one.rank} · ${role}` : `${one.rank} · ${team} ${role}`
 }
 
 function lastAction(entry: WorkEntry | undefined): string | undefined {
   const last = entry?.actions?.[entry.actions.length - 1]
   return last === undefined ? undefined : `${last.tool} ${last.what}`.trim()
+}
+
+function overload(out: Out, one: ChairmanEmployee): Out {
+  return isOverloaded(one) ? out.add(' ').add('🚨', { color: 'warning', bold: true }) : out
 }
 
 function card(one: ChairmanEmployee, n: number, inner: number, input: DrillInput, reporting: ReadonlySet<string>): Seg[][] {
@@ -151,7 +155,7 @@ function card(one: ChairmanEmployee, n: number, inner: number, input: DrillInput
     [{ text: `╭${head}${'─'.repeat(Math.max(0, inner - displayWidth(head)))}╮` }],
     line([]),
     line(pic(0).segs),
-    line(pic(1).add(one.name ?? '', titleStyleOf(key).name).segs),
+    line(overload(pic(1).add(one.name ?? '', titleStyleOf(key).name), one).segs),
     line(pic(2).add(roleText(one, input.plan, input), titleStyleOf(key).rank).segs),
     line([]),
     line(new Out().add(' ').append(statusSegs(one, input, off)).segs),
@@ -257,7 +261,7 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   const at = Math.max(...left.map(each => displayWidth(textOf(each.segs)) + 2), Math.floor(inner * 0.55))
   const beside = right.every(each => at + displayWidth(textOf(each)) <= inner)
   rows.push(side([]))
-  rows.push(side(pic(0).add(one.name ?? '', titleStyleOf(key).name).segs))
+  rows.push(side(overload(pic(0).add(one.name ?? '', titleStyleOf(key).name), one).segs))
   left.forEach((each, k) => rows.push(side(beside ? new Out().append(each.fit(at)).append(right[k] ?? []).segs : each.segs)))
   if (!beside) {
     rows.push(side([]))
@@ -268,7 +272,7 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   const rule = plain(`   ${'─'.repeat(Math.max(10, Math.min(60, width - 6)))}`, DIM)
   rows.push(plain(''), plain(`   ${t.recent}`, BOLD), rule)
   const actions = input.log[id]?.actions ?? []
-  if (actions.length === 0) rows.push(plain(`   ${t.noActions}`, DIM))
+  if (actions.length === 0) rows.push(plain(`   ${truncate(t.noActions, width - 4)}`, DIM))
   for (const action of actions.slice(-6)) {
     const outcome = action.outcome === 'ok' ? 'ok' : action.outcome === 'running' ? t.running : action.outcome === 'denied' ? t.denied : t.error
     const what = truncate(action.what, Math.max(8, Math.min(44, width - 34)))
@@ -279,7 +283,7 @@ export function memberView(input: DrillInput, id: string): Drill | undefined {
   }
   rows.push(plain(''), plain(`   ${t.summary}`, BOLD), rule)
   const summary = input.log[id]?.summary ?? []
-  if (summary.length === 0) rows.push(plain(`   ${one.status === 'working' ? t.noReport : one.task}`, DIM))
+  if (summary.length === 0) rows.push(plain(`   ${truncate(one.status === 'working' ? t.noReport : one.task, width - 4)}`, DIM))
   for (const line of summary.slice(0, 3)) rows.push(plain(`   ${truncate(line, width - 4)}`))
   return {
     crumbs: crumbsOf(input, room, one.name ?? one.rank),

@@ -1,3 +1,5 @@
+import { commandName, simpleCommands } from './shell'
+
 export type PartnerSpec = {
   id: string
   displayName: string
@@ -135,11 +137,8 @@ export function partnerArgv(spec: PartnerSpec, task: string, model?: string): st
 }
 
 export function detectPartnerCommand(registry: readonly PartnerSpec[], command: string): PartnerSpec | undefined {
-  for (const segment of command.split(/&&|\|\||[;|\n]/)) {
-    const words = splitWords(segment).filter(word => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
-    const first = words[0] === 'env' || words[0] === 'command' || words[0] === 'exec' ? words[1] : words[0]
-    if (first === undefined) continue
-    const bin = first.split('/').pop() ?? first
+  for (const { words } of simpleCommands(command)) {
+    const bin = commandName(words[0])
     const spec = registry.find(one => one.bin === bin)
     if (spec !== undefined) return spec
   }

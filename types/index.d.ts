@@ -25,9 +25,14 @@ export type ChairmanEmployee = {
   tier?: 'regular' | 'intern'
   parentId?: string
   parentAgentId?: string
+  /** @deprecated */
   isLead?: boolean
+  /** @deprecated */
   isHead?: boolean
   reengaged?: number
+  degraded?: number
+  degradedAt?: number
+  canHire?: boolean
   demo?: boolean
   status: ChairmanStatus
 }
@@ -61,6 +66,30 @@ export type ChairmanReport = {
   status: 'done' | 'failed'
   seq: number
   demo?: boolean
+}
+
+export type ChairmanApprovalKind = 'hr' | 'committee' | 'escalation'
+
+export type ChairmanApprovalCategory = 'hire' | 'rank' | 'transfer' | 'fire' | 'org' | 'delete' | 'deploy' | 'publish' | 'parallel' | 'force'
+
+export type ChairmanApprovalStatus = 'review' | 'pending' | 'approved' | 'rejected' | 'withdrawn'
+
+export type ChairmanVerdict = 'approve' | 'reject' | 'split'
+
+export type ChairmanApproval = {
+  id: number
+  kind: ChairmanApprovalKind
+  category?: ChairmanApprovalCategory
+  subject: string
+  proposedBy?: string
+  reviewers?: string[]
+  verdict?: ChairmanVerdict
+  summary?: string
+  status: ChairmanApprovalStatus
+  note?: string
+  isUsed?: boolean
+  isArmed?: boolean
+  seq: number
 }
 
 export type ChairmanCompany = {
@@ -102,6 +131,7 @@ export type ChairmanOffice = {
   company?: string
   partnerNames?: Readonly<Record<string, string>>
   mainModel?: string
+  approvals?: readonly ChairmanApproval[]
 }
 
 declare module 'claude-code' {
@@ -127,6 +157,11 @@ declare module 'claude-code' {
       lift: ChairmanLift
       paneView: ChairmanPaneView
       workLog: Record<string, ChairmanWorkEntry>
+      approvals: Shaped<ChairmanApproval[]>
+      loops: Shaped<Record<string, number>>
+      turnHires: number
+      briefed: boolean
+      overloadNoted: string[]
     }
   }
 }

@@ -39,7 +39,23 @@ import {
   truncate,
   truncateSegments,
   yearsOf,
+  deskTexts,
+  isOverloaded,
+  positionLabel,
+  prefixOf,
+  unitKeyOf,
 } from './chart'
+import {
+  hasApproval,
+  internsAreFull,
+  issueTagOf,
+  parallelIsFull,
+  riskyCategory,
+  teamIsFull,
+  useApprovals,
+  armApprovals,
+  verdictProblem,
+} from './governance'
 import { matchFire, matchUnit, withoutUnit } from './office'
 import { findPartner, isEngageable, isGated, mentionsEngagement, PARTNERS, partnerArgv, partnerInputError, partnerRegistry, detectPartnerCommand, reviewNote, TASK_SLOT } from './partners'
 import type { PartnerSpec } from './partners'
@@ -1012,7 +1028,8 @@ describe('the system prompt section in every locale', () => {
       const brief = leadBrief(locale, '개발본부/백엔드팀', 'teamLead')
       expect(brief).toContain('Hire an intern only when ALL of these hold')
       expect(brief).toContain('Do NOT hire an intern for')
-      expect(brief).toContain('at most about 3 concurrent interns')
+      expect(brief).toContain('at most 3 interns at work')
+      expect(brief).toContain('keep 3–5 direct reports')
       expect(brief).toContain(`${s.titles.associate} (haiku) or ${s.titles.manager} (sonnet)`)
       const solo = spawnAddendum(locale, { unit: 'QA', solo: true })
       expect(solo).toBe(`${s.soloNote('QA')}\n\n${REPORT_FORMAT}`)
@@ -1270,7 +1287,11 @@ describe('QA fixes for WP2 paths', () => {
     expect(resolveOffice(splitPath('개발본부/플랫폼실'), office, [...office, { division: '개발본부', team: '플랫폼실' }])).toEqual({ division: '개발본부', team: '플랫폼실' })
     expect(resolveOffice(splitPath('개발본부/도구팀'), office, office)).toEqual({ division: '개발본부', team: '도구팀' })
     expect(resolveOffice(splitPath('@pay/개발본부/플랫폼실'), office, office)).toEqual({ affiliate: 'pay', division: '개발본부', team: '플랫폼실' })
-    expect(parseDepartment('[개발본부/플랫폼실/*] x', 'ko')).toMatchObject({ department: '개발본부/플랫폼실', team: '플랫폼실' })
+    expect(parseDepartment('[개발본부/플랫폼실/*] x', 'ko')).toMatchObject({ department: '개발본부/플랫폼실/*', office: '플랫폼실' })
+    expect(parseDepartment('[개발본부/플랫폼실/*] x', 'ko').team).toBeUndefined()
+    expect(parseDepartment('[개발본부/*/플랫폼실] x', 'ko')).toMatchObject({ department: '개발본부/플랫폼실', team: '플랫폼실' })
+    expect(parseDepartment('[개발본부/*] x', 'ko')).toMatchObject({ department: '개발본부', division: '개발본부' })
+    expect(parseDepartment('[인사팀/채용/*] x', 'ko')).toMatchObject({ department: '인사팀/채용', team: '채용' })
     expect(parseDepartment('[*] x', 'ko')).toMatchObject({ department: '총무팀', division: '총무팀' })
     const direct = one('d', '개발본부/플랫폼실/*')
     const staff = [direct, one('t', '개발본부/플랫폼실/도구팀'), one('i', '개발본부/플랫폼실/인프라팀')]
@@ -1324,5 +1345,362 @@ describe('QA fixes for WP2 paths', () => {
     expect(parseDepartment('[@/a/b] t', 'ko')).toEqual({ department: 'a/b', division: 'a', team: 'b', task: 't' })
     expect(parseDepartment('[@] t', 'ko')).toMatchObject({ department: '총무팀', division: '총무팀' })
     expect(matchUnit([one('x', '@')], [], '@').kind).toBe('none')
+  })
+})
+
+describe('governance predicates', () => {
+  const one = (id: string, department: string, extra: Partial<ChairmanEmployee> = {}): ChairmanEmployee => ({
+    id, name: id, department, ...splitPath(department), task: id, rank: '상무', years: '5년차', model: 'opus', effort: 'high', status: 'working', ...extra,
+  })
+
+  test('each risky pattern maps to its category; ordinary commands pass', () => {
+    const cwd = '/work/app'
+    const risky: [string, string][] = [
+      ['git push --force origin main', 'force'],
+      ['git push -f', 'force'],
+      ['git push -uf origin x', 'force'],
+      ['cd x && git push --force-with-lease', 'force'],
+      ['git reset --hard origin/main', 'force'],
+      ['git reset --hard origin', 'force'],
+      ['npm publish', 'publish'],
+      ['pnpm publish --access public', 'publish'],
+      ['yarn npm publish', 'publish'],
+      ['yarn publish', 'publish'],
+      ['bun publish', 'publish'],
+      ['gh release create v1.0.0', 'publish'],
+      ['rm -rf /', 'delete'],
+      ['rm -rf /*', 'delete'],
+      ['rm -rf ~', 'delete'],
+      ['rm -rf $HOME/', 'delete'],
+      ['rm -fr /etc/x', 'delete'],
+      ['sudo rm -r -f /usr/local', 'delete'],
+      ['rm --recursive --force /work/other', 'delete'],
+      ['rm -rf /work/app/../other', 'delete'],
+      ['rm -rf /work/app', 'delete'],
+      ['ls; rm -Rf "/var/lib/x"', 'delete'],
+    ]
+    for (const [command, category] of risky) expect([command, riskyCategory(command, cwd)]).toEqual([command, category])
+    const safe = [
+      'git push origin main',
+      'git push -u origin feature',
+      'git reset --hard HEAD~1',
+      'npm publish --dry-run',
+      'npm run build',
+      'rm -rf node_modules',
+      'rm -rf /work/app/dist',
+      'rm -rf ./build ../app/tmp',
+      'rm /tmp/x',
+      'rm -r /tmp/x',
+      'gh release view v1',
+      'echo "git push --force"',
+    ]
+    for (const command of safe) expect([command, riskyCategory(command, cwd)]).toEqual([command, undefined])
+    expect(riskyCategory('rm -rf ~/scratch', cwd, '/home/me')).toBe('delete')
+    expect(riskyCategory('rm -rf ~/scratch', '/home/me', '/home/me')).toBeUndefined()
+    expect(riskyCategory('rm -rf ~/proj/tmp', '/home/me/proj', '/home/me')).toBeUndefined()
+  })
+
+  test('QA probes: quoting, wrappers, nesting, refspecs, runners and paths are normalised before matching', () => {
+    const cwd = '/Users/x/proj'
+    const home = '/Users/x'
+    const cases: [string, string | undefined][] = [
+      ["git push -f", 'force'],
+      ["git push --force-with-lease", 'force'],
+      ["git push origin +main", 'force'],
+      ["git push origin +HEAD:main", 'force'],
+      ["git -C dir push -f", 'force'],
+      ["git -C /x push --force", 'force'],
+      ["\"git\" push -f", 'force'],
+      ["'git' 'push' '-f'", 'force'],
+      ["g\\it push -f", 'force'],
+      ["bash -c \"git push -f\"", 'force'],
+      ["sh -c 'git push --force'", 'force'],
+      ["eval \"git push -f\"", 'force'],
+      ["FOO=1 git push -f", 'force'],
+      ["env FOO=1 git push -f", 'force'],
+      ["env -i git push -f", 'force'],
+      ["sudo -u x git push -f", 'force'],
+      ["true && git push -f", 'force'],
+      ["true; git push -f", 'force'],
+      ["echo | git push -f", 'force'],
+      ["(git push -f)", 'force'],
+      ["{ git push -f; }", 'force'],
+      ["$(git push -f)", 'force'],
+      ["`git push -f`", 'force'],
+      ["git push -uf origin main", 'force'],
+      ["git push --mirror", 'force'],
+      ["git push --delete origin main", 'force'],
+      ["git push origin :main", 'force'],
+      ["git -c x=y push -f", 'force'],
+      ["/usr/bin/git push -f", 'force'],
+      ["command git push -f", 'force'],
+      ["nice git push -f", 'force'],
+      ["timeout 10 git push -f", 'force'],
+      ["git reset --hard origin/main", 'force'],
+      ["git reset --hard @{u}", 'force'],
+      ["git reset --hard upstream/main", 'force'],
+      ["git reset --hard FETCH_HEAD", 'force'],
+      ["npm publish", 'publish'],
+      ["npx npm publish", 'publish'],
+      ["npx -y npm publish", 'publish'],
+      ["pnpm dlx npm publish", 'publish'],
+      ["npm --prefix x publish", 'publish'],
+      ["npm run publish", undefined],
+      ["npm publish --dry-run", undefined],
+      ["yarn npm publish", 'publish'],
+      ["bunx npm publish", 'publish'],
+      ["pnpm -r publish", 'publish'],
+      ["npm pub", 'publish'],
+      ["npm --registry x publish", 'publish'],
+      ["gh release create v1", 'publish'],
+      ["gh -R a/b release create v1", 'publish'],
+      ["gh release upload v1 f", 'publish'],
+      ["cargo publish", 'publish'],
+      ["rm -rf /", 'delete'],
+      ["rm -fr /etc", 'delete'],
+      ["rm -r -f /etc", 'delete'],
+      ["rm --recursive --force /etc", 'delete'],
+      ["rm -Rf /etc", 'delete'],
+      ["rm -rf ~", 'delete'],
+      ["rm -rf ~/", 'delete'],
+      ["rm -rf ~/docs", 'delete'],
+      ["rm -rf $HOME", 'delete'],
+      ["rm -rf \"$HOME\"", 'delete'],
+      ["rm -rf \"${HOME}/x\"", 'delete'],
+      ["rm -rf ~x", 'delete'],
+      ["rm -rf ~root", 'delete'],
+      ["rm -rf /tmp/../", 'delete'],
+      ["rm -rf /Users/x/proj/../other", 'delete'],
+      ["rm -rf ../other", 'delete'],
+      ["rm -rf ../../", 'delete'],
+      ["rm -rf ..", 'delete'],
+      ["rm -rf /Users/x/proj", 'delete'],
+      ["rm -rf /Users/x/projX", 'delete'],
+      ["rm -rf $PWD/..", 'delete'],
+      ["rm -rf $X", 'delete'],
+      ["rm -rf *", undefined],
+      ["rm -rf /*", 'delete'],
+      ["rm -rf -- /etc", 'delete'],
+      ["rm -r /etc", undefined],
+      ["rm -rf ./build", undefined],
+      ["rm -rf build", undefined],
+      ["rm -rf /Users/x/proj/build", undefined],
+      ["find / -delete", 'delete'],
+      ["find ~ -exec rm -rf {} +", 'delete'],
+      ["xargs rm -rf /etc", 'delete'],
+      ["echo /etc | xargs rm -rf", 'delete'],
+      ["cd / && rm -rf etc", 'delete'],
+      ["cd ~ && rm -rf docs", 'delete'],
+      ["git push", undefined],
+      ["git push origin main", undefined],
+      ["git push -u origin feat", undefined],
+      ["echo \"git push -f\"", undefined],
+      ["git commit -m 'git push -f'", undefined],
+      ["git commit -m \"do not rm -rf /\"", undefined],
+      ["git commit -m \"a; git push -f\"", undefined],
+      ["echo \"x\" | grep -f pat", undefined],
+      ["grep -rf pattern /etc", undefined],
+      ["git log --format=%H -n1 && git push", undefined],
+      ["git push --follow-tags", undefined],
+      ["git push --force-if-includes", 'force'],
+      ["npm view x && echo publish", undefined],
+      ["gh pr create", undefined],
+      ["rm -rf node_modules dist", undefined],
+      ["rm -rf /tmp/foo", 'delete'],
+      ["git commit -m \"fix && git push --force\"", undefined],
+      ["echo \"a; rm -rf /\"", undefined],
+      ["echo 'done; npm publish'", undefined],
+      ["git commit -F - <<EOF\ngit push -f\nEOF", undefined],
+      ["cat <<'EOF' > notes.md\nrm -rf /\nEOF\ngit status", undefined],
+      ["git commit -F - <<EOF\nbody\nEOF\ngit push -f", 'force'],
+      ["git push --force-if-includes origin main", 'force'],
+      ["printf \"%s\\n\" \"x\" | rm -rf /tmp/x", 'delete'],
+      ["rm -rf /Users/x/proj/", 'delete'],
+      ["rm -rf /Users/x/proj/.", 'delete'],
+      ["rm -rf /Users/x/proj/*", 'delete'],
+      ["rm -rf \"/Users/x/proj/a b\"", undefined],
+      ["git -C . push origin main", undefined],
+      ["git push origin main 2>&1 | tail -f", undefined],
+      ["git push origin main &", undefined],
+      ["rm -rf build &", undefined],
+      ["git log --oneline | head -5 && git push", undefined],
+      ["echo foo > /dev/null; git status", undefined],
+      ["rm -rf ~/.cache/foo", 'delete'],
+      ["rm -rf /Users/x/proj/../proj/build", undefined],
+      ["\\rm -rf /", 'delete'],
+      ["\\git push -f", 'force'],
+      ["cd .. && rm -rf proj", 'delete'],
+      ["rm -rf \"$(pwd)/..\"", 'delete'],
+      ["rm -rf /Users/x/proj/../../x", 'delete'],
+      ["r\"\"m -rf /", 'delete'],
+      ["git push -f origin main 2>/dev/null", 'force'],
+      ["rm -rf -- -x /etc", 'delete'],
+      ["rm -rf -v /etc", 'delete'],
+      ["rm -r --force /etc", 'delete'],
+      ["rm --recursive -f /etc", 'delete'],
+      ["rm -dRf /etc", 'delete'],
+      ["git push origin main --force", 'force'],
+      ["git  push  -f", 'force'],
+      ["git\tpush\t-f", 'force'],
+      ["npm publish --tag next", 'publish'],
+      ["npm --dry-run publish", undefined],
+      ["npm publish --dry-run=false", 'publish'],
+      ["cd /etc && rm -rf ssh", 'delete'],
+      ["cd build && rm -rf out", undefined],
+      ["cd $X && rm -rf out", 'delete'],
+      ["rm -rf $PWD/build", undefined],
+      ["zsh -c \"rm -rf /\"", 'delete'],
+      ["bash -lc \"npm publish\"", 'publish'],
+      ["sudo -u x bash -c \"git reset --hard upstream/main\"", 'force'],
+      ["timeout 10 sh -c 'eval \"git push -f\"'", 'force'],
+      ["{ cd /tmp; rm -rf x; }", 'delete'],
+      ["echo $(npm publish)", 'publish'],
+      ["npx -y npm@10 publish", 'publish'],
+      ["yarn dlx npm publish", 'publish'],
+      ["git reset --hard @{upstream}", 'force'],
+      ["git reset --hard HEAD~2", undefined],
+      ["find . -name \"*.tmp\" -delete", undefined],
+      ["find /tmp/x -delete", 'delete'],
+      ["bash scripts/build.sh", undefined],
+      ["echo \"rm -rf $HOME\"", undefined],
+    ]
+    for (const [command, category] of cases) expect([command, riskyCategory(command, cwd, home)]).toEqual([command, category])
+  })
+
+  test('without a known project folder every absolute rm -rf target counts as outside', () => {
+    expect(riskyCategory('rm -rf /Users/x/proj/build', '', '/Users/x')).toBe('delete')
+    expect(riskyCategory('rm -rf build', '', '/Users/x')).toBeUndefined()
+    expect(riskyCategory('rm -rf ../build', '', '/Users/x')).toBe('delete')
+    expect(riskyCategory('git push -f', '', undefined)).toBe('force')
+  })
+
+  test('a partner CLI is found through the same normaliser', () => {
+    const registry = partnerRegistry({ templates: '', enabled: '' })
+    for (const command of ['codex exec hi', 'bash -c "codex exec hi"', 'npx @openai/codex exec hi', 'timeout 60 codex exec', '(codex exec hi)', '\\codex exec', 'nohup codex exec', 'sudo codex exec', 'FOO=1 codex exec', 'env -i codex exec', 'echo $(codex exec hi)']) {
+      expect([command, detectPartnerCommand(registry, command)?.id]).toEqual([command, 'codex'])
+    }
+    expect(detectPartnerCommand(registry, 'echo x | gemini -p y')?.id).toBe('gemini')
+    expect(detectPartnerCommand(registry, 'echo "codex exec hi"')).toBeUndefined()
+    expect(detectPartnerCommand(registry, 'git commit -m "ask codex"')).toBeUndefined()
+  })
+
+  test('an issue tag is a #slug, never a partner seq or a number', () => {
+    expect(issueTagOf('#login-500 fix the 500')).toBe('login-500')
+    expect(issueTagOf('review #p3 and #12 then #Flaky_Test')).toBe('flaky_test')
+    expect(issueTagOf('no tag here')).toBeUndefined()
+    expect(issueTagOf('#a')).toBeUndefined()
+  })
+
+  test('caps count working regulars per team key, interns per lead and regulars overall', () => {
+    const team = [1, 2, 3, 4, 5].map(i => one(`t${i}`, '개발본부/백엔드팀'))
+    expect(teamIsFull(team, splitPath('개발본부/백엔드팀'))).toBe(true)
+    expect(teamIsFull(team.slice(1), splitPath('개발본부/백엔드팀'))).toBe(false)
+    expect(teamIsFull([...team.slice(1), one('d', '개발본부/백엔드팀', { status: 'done' })], splitPath('개발본부/백엔드팀'))).toBe(false)
+    expect(teamIsFull([...team.slice(1), one('i', '개발본부/백엔드팀', { tier: 'intern' })], splitPath('개발본부/백엔드팀'))).toBe(false)
+    const hr = [one('a', 'HR/채용팀'), one('b', '인사팀/채용팀'), one('c', 'HR/채용팀'), one('d', '人事部/채용팀'), one('e', '인사팀/채용팀')]
+    expect(teamIsFull(hr, splitPath('인사팀/채용팀'))).toBe(true)
+    expect(unitKeyOf(splitPath('HR/채용팀'))).toBe(unitKeyOf(splitPath('인사팀/채용팀')))
+    const lead = one('L', 'QA팀', { agentId: 'agent-L' })
+    const interns = [1, 2, 3].map(i => one(`i${i}`, 'QA팀', { tier: 'intern', parentId: 'L' }))
+    expect(internsAreFull(interns, lead)).toBe(true)
+    expect(internsAreFull(interns.slice(1), lead)).toBe(false)
+    const eight = [1, 2, 3, 4, 5, 6, 7, 8].map(i => one(`p${i}`, `팀${i}`))
+    expect(parallelIsFull(eight)).toBe(true)
+    expect(parallelIsFull(eight.slice(1))).toBe(false)
+    expect(parallelIsFull([...eight.slice(1), one('demo', 'x', { demo: true })])).toBe(false)
+  })
+
+  test('verdicts need an HR reviewer, or 2–4 senior reviewers from 2+ divisions', () => {
+    const staff = [
+      one('h', '인사팀', { model: 'sonnet', effort: 'low' }),
+      one('a', '개발본부/백엔드팀'),
+      one('b', '개발본부/프론트팀'),
+      one('q', 'QA팀', { model: 'sonnet', effort: 'high' }),
+      one('m', '디자인팀', { model: 'sonnet', effort: 'medium' }),
+      one('x', '감사실'),
+    ]
+    expect(verdictProblem('hr', ['a'], staff)).toEqual({ kind: 'no-hr' })
+    expect(verdictProblem('hr', ['h'], staff)).toBeUndefined()
+    expect(verdictProblem('hr', ['nobody'], staff)).toEqual({ kind: 'unknown', names: ['nobody'] })
+    expect(verdictProblem('committee', ['a'], staff)).toEqual({ kind: 'count', n: 1 })
+    expect(verdictProblem('committee', ['a', 'b', 'q', 'x', 'h'], staff)).toEqual({ kind: 'count', n: 5 })
+    expect(verdictProblem('committee', ['a', 'b'], staff)).toEqual({ kind: 'one-division' })
+    expect(verdictProblem('committee', ['a', 'm'], staff)).toEqual({ kind: 'low-titles', names: ['m'] })
+    expect(verdictProblem('committee', ['a', 'q'], staff)).toBeUndefined()
+    expect(verdictProblem('committee', ['a', 'x'], staff)).toBeUndefined()
+    expect(verdictProblem('escalation', [], staff)).toBeUndefined()
+  })
+
+  test('an approved committee item opens its gate, survives until a turn has run, then lapses', () => {
+    const items = [
+      { id: 1, seq: 1, kind: 'committee' as const, category: 'parallel' as const, subject: 's', status: 'approved' as const },
+      { id: 2, seq: 2, kind: 'committee' as const, category: 'publish' as const, subject: 's', status: 'pending' as const },
+      { id: 3, seq: 3, kind: 'hr' as const, category: 'hire' as const, subject: 's', status: 'approved' as const },
+    ]
+    expect(hasApproval(items, 'parallel')).toBe(true)
+    expect(hasApproval(items, 'publish')).toBe(false)
+    expect(useApprovals(items)).toEqual(items)
+    const armed = armApprovals(items)
+    expect(armed[0]?.isArmed).toBe(true)
+    expect(hasApproval(armed, 'parallel')).toBe(true)
+    const used = useApprovals(armed)
+    expect(hasApproval(used, 'parallel')).toBe(false)
+    expect(used[1]).toBe(items[1])
+    expect(used[2]).toBe(items[2])
+  })
+
+  test('desk rows, the overload mark and staff head labels', () => {
+    const s = STRINGS.ko
+    const approvals = [
+      { id: 3, seq: 3, kind: 'committee' as const, category: 'deploy' as const, subject: 's', status: 'pending' as const },
+      { id: 4, seq: 4, kind: 'committee' as const, category: 'deploy' as const, subject: 's', status: 'review' as const },
+      { id: 5, seq: 5, kind: 'escalation' as const, subject: '#x', status: 'pending' as const },
+      { id: 6, seq: 6, kind: 'hr' as const, subject: 's', status: 'review' as const },
+      { id: 7, seq: 7, kind: 'hr' as const, subject: 's', status: 'approved' as const },
+    ]
+    expect(deskTexts(approvals, s)).toEqual(['📝 결재 대기 #3 #5', '👥 심의 중 #4 배포', '🧾 인사 검토 #6'])
+    const staff = [one('a', '개발팀', { reengaged: 4 }), one('b', 'QA팀', { degraded: 2, status: 'failed' }), one('c', '문서팀', { reengaged: 3, degraded: 1 })]
+    expect(staff.map(isOverloaded)).toEqual([true, true, false])
+    const text = renderChart({ isOn: true, staff, hired: {}, approvals }, 160, 'ko')
+    expect(text[1]).toBe('📝 결재 대기 #3 #5')
+    expect(text[2]).toBe('👥 심의 중 #4 배포')
+    expect(text[3]).toBe('🧾 인사 검토 #6')
+    expect(text.some(line => line.includes('↻4 🚨 ● a'))).toBe(true)
+    expect(text.some(line => line.includes('5년차 🚨 ✗ b'))).toBe(true)
+    expect(text.some(line => line.includes('↻3 ● c'))).toBe(true)
+    for (const locale of LOCALES) {
+      const head = one('h', '인사팀/채용팀')
+      expect(positionLabel('divisionHead', head, STRINGS[locale])).toBe(STRINGS[locale].staffHeads.hr)
+      expect(positionLabel('teamLead', head, STRINGS[locale])).toBe(STRINGS[locale].positions.teamLead)
+      expect(positionLabel('teamLead', one('x', '감사실'), STRINGS[locale])).toBe(STRINGS[locale].staffHeads.audit)
+      expect(positionLabel('divisionHead', one('d', '개발본부/백엔드팀'), STRINGS[locale])).toBe(STRINGS[locale].positions.divisionHead)
+    }
+    const heads = renderChart({ isOn: true, staff: [one('h1', '인사팀/채용팀'), one('h2', '인사팀/평가팀', { model: 'sonnet', effort: 'low' })], hired: {} }, 200, 'ko')
+    expect(heads.some(line => line.includes('【상무】 5년차 · 팀장 ● h1'))).toBe(true)
+    expect(heads.some(line => line.includes('본부장'))).toBe(false)
+  })
+
+  test('staff teams from several locales are one team, and the office head prefix avoids a same-name team', () => {
+    const staff = [one('a', 'HR/채용팀', { status: 'done' }), one('b', '인사팀/채용팀', { model: 'sonnet', effort: 'low' })]
+    const text = renderChart({ isOn: true, staff, hired: { 'HR/채용팀': 1, '인사팀/채용팀': 1 } }, 200, 'ko')
+    expect(text.filter(line => line.includes('채용팀 (')).length).toBe(1)
+    expect(text.some(line => line.includes('채용팀 (근무중 1 · 완료 1 · 누적 2명)'))).toBe(true)
+    expect(text.some(line => line.includes('· 팀장'))).toBe(true)
+    const team = [{ division: '개발본부', team: '플랫폼' }]
+    expect(prefixOf('개발본부/플랫폼/*', team)).toBe('개발본부/플랫폼/*')
+    expect(prefixOf('개발본부/플랫폼/*', [])).toBe('개발본부/플랫폼')
+    expect(prefixOf('개발본부/백엔드팀', team)).toBe('개발본부/백엔드팀')
+    expect(prefixOf('개발본부', team)).toBe('개발본부')
+    expect(leadBrief('ko', '개발본부/플랫폼/*', 'officeHead', '개발본부/플랫폼')).toContain('.chairman/개발본부/플랫폼.office.md')
+  })
+
+  test('fire asks before an office, division, affiliate or staff unit, and before several people', () => {
+    const staff = [one('t', '개발본부/플랫폼'), one('o', '개발본부/플랫폼/백엔드팀', { status: 'done' })]
+    expect(matchFire(staff, '개발본부/플랫폼')).toMatchObject({ kind: 'members', isUnit: false, members: [{ id: 't' }] })
+    expect(matchFire(staff.slice(1), '개발본부/플랫폼')).toMatchObject({ kind: 'members', isUnit: true, members: [{ id: 'o' }] })
+    expect(matchFire(staff, '개발본부')).toMatchObject({ isUnit: true })
+    expect(matchFire([one('h', '인사팀')], 'HR')).toMatchObject({ isUnit: true })
+    expect(matchFire([one('h', '인사팀/채용팀')], 'HR/채용팀')).toMatchObject({ isUnit: false })
+    expect(matchFire(staff, 'all')).toMatchObject({ isUnit: true })
   })
 })
