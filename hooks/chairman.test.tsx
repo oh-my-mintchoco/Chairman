@@ -1,14 +1,55 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import type { Engine, FoundElement } from 'claude-code/testing'
 
-function engine(on: On) {
+type EngineOptions = {
+  result?: unknown
+  spawnModel?: string
+  opened?: unknown[]
+  stops?: string[]
+  installed?: readonly string[]
+  spawned?: string[][]
+  partnerOutput?: string
+  envs?: unknown[]
+}
+
+function engine(on: On, options: EngineOptions = {}) {
+  const clock = mock.clock(on)
   on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__chairman__${e.name}` } }))
+  on('ui.open', (_, e) => {
+    options.opened?.push(e)
+    return { value: { isPlaced: true } }
+  })
   on('ui.close', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('tool.offer', () => ({ isOffered: true }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('tool.call', () => ({ result: {} }))
-  on('agent.spawn', (_, e) => ({ model: 'claude-sonnet-5', agentId: `agent-${e.tool_use_id}` }))
+  on('tool.call', (_, e, next) => (String(e.tool).startsWith('mcp__') ? next(e) : { result: options.result ?? {} }))
+  on('agent.spawn', (_, e) => ({ model: options.spawnModel ?? 'claude-sonnet-5', agentId: `agent-${e.tool_use_id}` }))
+  on('agent.report', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => ({ text: e.text, ...(e.context !== undefined ? { context: e.context } : {}) }))
+  on('agent.call', (_, e) => {
+    const input = e.input as { task_id?: string }
+    if (e.tool === 'TaskStop' && input.task_id !== undefined) options.stops?.push(input.task_id)
+    return { value: { result: {} } }
+  })
+  on('process.run', (_, e) => {
+    const bin = e.argv[1] ?? ''
+    const found = (options.installed ?? []).includes(bin)
+    return {
+      value: { exitCode: found ? 0 : 1, stdout: found ? `/usr/local/bin/${bin}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }
+  })
+  on('process.spawn', async function* (_, e) {
+    options.spawned?.push([...e.argv])
+    options.envs?.push(e.env)
+    yield { stream: 'stdout' as const, text: options.partnerOutput ?? 'partner answer' }
+    return { value: { code: 0, signal: null } }
+  })
+  return clock
 }
 
 const RUN = {
@@ -17,28 +58,189 @@ const RUN = {
   presentation: { isFullscreen: false, columns: 100 },
 } as const
 
-test('/chairman turns the mode on and off', async ($, on) => {
+const KO = { options: { language: 'ko' } } as const
+const EN = { options: { language: 'en' } } as const
+
+const PANE_PROPS = {
+  title: 'Chairman',
+  isFocused: false,
+  placement: 'dock',
+  view: {},
+} as const
+
+async function start($: Engine, cwd = '/') {
+  await $.session.start({ cwd, surface: 'terminal', isInteractive: true })
+}
+
+async function mountPane($: Engine, bodyColumns: number, bodyRows = 20, surface: 'terminal' | 'desktop' | 'vscode' | 'mobile' = 'terminal') {
+  return $.ui.mount({
+    plugin: 'chairman',
+    surface,
+    component: 'Pane',
+    requestId: 'chairman-office',
+    props: { ...PANE_PROPS, bodyColumns, scroll: { offset: 0, bodyRows } },
+  })
+}
+
+async function mountBand($: Engine) {
+  return $.ui.mount({
+    plugin: 'chairman',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, bodyColumns: 100 } as never,
+  })
+}
+
+function rowText(found: FoundElement): string {
+  return found.children
+    .map(child => {
+      if (typeof child === 'string') return child
+      const element = child as { children?: unknown[] }
+      return (element.children ?? []).filter(part => typeof part === 'string').join('')
+    })
+    .join('')
+}
+
+async function paneRows(ui: { findAll: (query: { type: string }) => Promise<FoundElement[]> }): Promise<string[]> {
+  return (await ui.findAll({ type: 'Text' }))
+    .filter(found => found.props.wrap === 'truncate-end')
+    .map(rowText)
+}
+
+function submit(text: string, kind = 'composer', command?: string, turnId?: string) {
+  return {
+    text,
+    wait: false,
+    origin: { kind },
+    ...(command !== undefined ? { command: { name: command } } : {}),
+    ...(turnId !== undefined ? { turnId } : {}),
+  } as never
+}
+
+async function turn($: Engine, turnId: string) {
+  await $.turn.start({ text: '', turnId } as never)
+}
+
+async function status($: Engine): Promise<string> {
+  return (await $.command.run({ ...RUN, args: 'status' })).text ?? ''
+}
+
+async function hire($: Engine, description: string, model: string, effort: string, extra: Record<string, unknown> = {}) {
+  return $.tool.call({ tool: 'Agent', description, prompt: 'x', model, effort, ...extra } as never)
+}
+
+async function spawn($: Engine, id: string, parentModel = 'claude-opus-5-5', parentAgentId?: string) {
+  await $.agent.spawn({
+    tool_use_id: id,
+    prompt: 'x',
+    description: 'x',
+    subagentType: 'general-purpose',
+    provider: { plugin: 'engine' },
+    parentModel,
+    background: true,
+    fork: false,
+    ...(parentAgentId !== undefined ? { parentAgentId } : {}),
+  } as never)
+}
+
+async function report($: Engine, agentId: string, outcome: 'completed' | 'failed' = 'completed') {
+  await $.agent.report({ agentId, subagentType: 'general-purpose', provider: { plugin: 'engine' }, status: outcome, text: 'done' } as never)
+}
+
+const LAUNCHED = { result: { status: 'async_launched', agentId: 'bg' } }
+
+test('/chairman turns the mode on and off', KO, async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await start($)
 
   const opened = await $.command.run({ ...RUN, args: '' })
   expect(opened.text).toContain('사장 모드를 켰습니다')
   expect(opened.text).toContain('아직 직원이 없습니다')
   expect(opened.context?.[0]).toContain('Chairman mode')
+  expect(opened.context?.[0]).toContain('[개발팀]')
 
-  const again = await $.command.run({ ...RUN, args: 'status' })
-  expect(again.text).toContain('👔 사장 모드 ON')
+  expect(await status($)).toContain('👔 사장 모드 ON')
 
   const closed = await $.command.run({ ...RUN, args: 'off' })
   expect(closed.text).toContain('사장 모드를 껐습니다')
-
-  const status = await $.command.run({ ...RUN, args: 'status' })
-  expect(status.text).toContain('사장 모드 OFF')
+  expect(await status($)).toContain('사장 모드 OFF')
 })
 
-test('the main session is refused work while the mode is on', async ($, on) => {
+test('the default language is Korean', async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await start($)
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.text).toContain('사장 모드를 켰습니다')
+})
+
+test('English replies, chart, deny reason and system prompt', EN, async ($, on) => {
+  engine(on)
+  await start($)
+
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.text).toContain('Chairman mode is on')
+  expect(opened.text).toContain('No employees yet')
+  expect(opened.context?.[0]).toContain('[Engineering] Implement the login API')
+  expect(opened.context?.[0]).toContain('| opus | Director |')
+
+  const during = await $.tool.call({ tool: 'Bash', command: 'ls' })
+  expect(during.deny ?? (during.isError ? during.text : undefined)).toContain('The Chairman does not do the work directly')
+
+  await hire($, '[Engineering] Build the login API', 'opus', 'high')
+  await $.tool.call({ tool: 'Agent', description: 'no prefix', prompt: 'x', model: 'haiku' })
+  const text = await status($)
+  expect(text).toContain('💻 Engineering │')
+  expect(text).toContain('📋 General Affairs │')
+  expect(text).toMatch(/[A-Z][a-z]+ 【Director】 5y ✓ Build the login API/)
+  expect(text).toMatch(/[A-Z][a-z]+ \[Staff\] new hire ✓ no prefix/)
+  expect(text).toContain('📨 Reporting: General Affairs')
+
+  const usage = await $.command.run({ ...RUN, args: 'what' })
+  expect(usage.text).toContain('Usage: /chairman [on|off|status|auto|partners|demo]')
+  expect(usage.text).toContain('/chairman name <company|--auto>')
+  const closed = await $.command.run({ ...RUN, args: 'off' })
+  expect(closed.text).toBe('Chairman mode is off. This session now does the work itself.')
+  expect(closed.context?.[0]).toContain('no longer apply')
+})
+
+test('auto follows the Claude Code language setting before the OS locale', { options: { language: 'auto' } }, async ($, on) => {
+  engine(on)
+  on('settings.read', () => ({ value: { language: '한국어' } }))
+  mock.env(on, { LANG: 'en_US.UTF-8' })
+  await start($)
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.text).toContain('사장 모드를 켰습니다')
+})
+
+test('auto falls back to the OS locale', { options: { language: 'auto' } }, async ($, on) => {
+  engine(on)
+  on('settings.read', () => ({ value: {} }))
+  mock.env(on, { LANG: 'ja_JP.UTF-8' })
+  await start($)
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.text).toContain('社長モードをオンにしました')
+  expect(opened.context?.[0]).toContain('[開発部]')
+})
+
+test('auto falls back to English when nothing matches', { options: { language: 'auto' } }, async ($, on) => {
+  engine(on)
+  on('settings.read', () => ({ value: { language: 'klingon' } }))
+  mock.env(on, { LANG: 'C' })
+  await start($)
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.text).toContain('Chairman mode is on')
+})
+
+test('zh-CN replies', { options: { language: 'zh-CN' } }, async ($, on) => {
+  engine(on)
+  await start($)
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.text).toContain('已开启董事长模式')
+})
+
+test('the main session is refused work while the mode is on', KO, async ($, on) => {
+  engine(on)
+  await start($)
 
   const before = await $.tool.call({ tool: 'Bash', command: 'ls' })
   expect(before.deny).toBeUndefined()
@@ -56,9 +258,9 @@ test('the main session is refused work while the mode is on', async ($, on) => {
   expect(after.isError).toBeUndefined()
 })
 
-test('a subagent keeps working while the mode is on', async ($, on) => {
+test('a subagent keeps working while the mode is on', KO, async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await start($)
   await $.command.run({ ...RUN, args: 'on' })
 
   const ran = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' })
@@ -66,79 +268,606 @@ test('a subagent keeps working while the mode is on', async ($, on) => {
   expect(ran.isError).toBeUndefined()
 })
 
-test('an Agent call hires an employee into its department', async ($, on) => {
+test('an Agent call hires an employee into its department', KO, async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await start($)
   await $.command.run({ ...RUN, args: 'on' })
 
-  await $.tool.call({
-    tool: 'Agent',
-    description: '[개발팀] 로그인 API 구현',
-    prompt: 'do it',
-    model: 'opus',
-    effort: 'high',
-  })
+  await hire($, '[개발팀] 로그인 API 구현', 'opus', 'high')
   await $.tool.call({ tool: 'Agent', description: '이름 없는 일', prompt: 'x', model: 'sonnet' })
 
-  const status = await $.command.run({ ...RUN, args: 'status' })
-  expect(status.text).toContain('│ 개발팀 │')
-  expect(status.text).toContain('│ 총무팀 │')
-  expect(status.text).toContain('부장·5년차 ✓ 로그인 API 구현')
-  expect(status.text).toContain('과장·신입 ✓ 이름 없는 일')
+  const text = await status($)
+  expect(text).toContain('💻 개발팀 │')
+  expect(text).toContain('📋 총무팀 │')
+  expect(text).toMatch(/【부장】 5년차 ✓ 로그인 API 구현/)
+  expect(text).toMatch(/\[과장\] 신입 ✓ 이름 없는 일/)
 })
 
-test('the office pane draws the org chart on every surface', async ($, on) => {
+test('the Agent call model and effort pass through untouched', KO, async ($, on) => {
+  const seen: unknown[] = []
+  on('tool.call', { tool: 'Agent' }, (_, e) => {
+    seen.push({ model: e.model, effort: e.effort })
+    return { result: {} }
+  })
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await start($)
   await $.command.run({ ...RUN, args: 'on' })
-  await $.tool.call({ tool: 'Agent', description: '[QA팀] 회귀 테스트', prompt: 'x', model: 'haiku', effort: 'low' })
+  await hire($, '[개발팀] 어려운 일', 'fable', 'max')
+  expect(seen).toEqual([{ model: 'fable', effort: 'max' }])
+})
+
+test('the office pane draws the org chart on every surface', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[QA팀] 회귀 테스트', 'haiku', 'low')
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    const ui = await $.ui.mount({
-      plugin: 'chairman',
-      surface,
-      component: 'Pane',
-      requestId: 'chairman-office',
-      props: {
-        title: 'Chairman · 조직도',
-        isFocused: false,
-        bodyColumns: 28,
-        placement: 'dock',
-        scroll: { offset: 0, bodyRows: 20 },
-        view: {},
-      },
-    })
-    expect((await ui.find({ type: 'Text', text: /QA팀 \(근무중/ }))?.text).toMatch(/^ +│ QA팀 \(근무중 0 · /)
-    expect(await ui.find({ type: 'Text', text: /└ 사원·1년차 ✓ 회귀/ })).toBeDefined()
+    const ui = await mountPane($, 60, 20, surface)
+    const rows = await paneRows(ui)
+    expect(rows.some(row => row.includes('🧪 QA팀 (근무중 0 · '))).toBe(true)
+    expect(rows.some(row => /└─? +(📨 )?\S+ \[사원\] 1년차 +✓ 회귀/.test(row))).toBe(true)
+    expect(rows.some(row => row.startsWith('📨 보고: QA팀'))).toBe(true)
     await ui.unmount()
   }
 })
 
-test('Agent calls made while the mode is off are not recorded', async ($, on) => {
+test('Agent calls made while the mode is off are not recorded', KO, async ($, on) => {
   engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Agent', description: '[개발팀] 예전 일', prompt: 'x', model: 'opus', effort: 'high' })
+  await start($)
+  await hire($, '[개발팀] 예전 일', 'opus', 'high')
   await $.command.run({ ...RUN, args: 'on' })
-  const status = await $.command.run({ ...RUN, args: 'status' })
-  expect(status.text).toContain('아직 직원이 없습니다')
-  expect(status.text).not.toContain('예전 일')
+  const text = await status($)
+  expect(text).toContain('아직 직원이 없습니다')
+  expect(text).not.toContain('예전 일')
 })
 
-test('an employee hired without a model takes the rank of the model it runs on', async ($, on) => {
-  engine(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+test('an employee hired without a model takes the rank of the model it runs on', KO, async ($, on) => {
+  engine(on, LAUNCHED)
+  await start($)
   await $.command.run({ ...RUN, args: 'on' })
   await $.tool.call({ tool: 'Agent', description: '[리서치팀] 조사', prompt: 'x', effort: 'low', tool_use_id: 'tu1' } as never)
-  await $.agent.spawn({
-    tool_use_id: 'tu1',
-    prompt: 'x',
-    description: '[리서치팀] 조사',
-    subagentType: 'general-purpose',
-    provider: { plugin: 'engine' },
-    parentModel: 'claude-opus-5-5',
-    background: false,
-    fork: false,
-  } as never)
-  const status = await $.command.run({ ...RUN, args: 'status' })
-  expect(status.text).toContain('과장·1년차')
+  await spawn($, 'tu1')
+  const text = await status($)
+  expect(text).toContain('[과장] 1년차')
+  expect(text).not.toContain('⭐')
+})
+
+test('an employee on a higher model than the chairman is marked as a scout', KO, async ($, on) => {
+  engine(on, { spawnModel: 'claude-fable-5' })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 설계', 'fable', 'max', { tool_use_id: 'tu9' })
+  await spawn($, 'tu9', 'claude-sonnet-5')
+  const text = await status($)
+  expect(text).toContain('⭐ 스카우트 1')
+  expect(text).toMatch(/⭐\S+ ★이사★ 10년차/)
+})
+
+test('employees get distinct Korean names that stay put', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  for (let i = 0; i < 6; i++) await hire($, `[개발팀] 일 ${i}`, 'opus', 'high')
+  const first = await status($)
+  const names = [...first.matchAll(/[├└] (?:📨 )?(\S+) 【부장】 5년차/g)].map(match => match[1])
+  expect(names.length).toBe(6)
+  expect(new Set(names).size).toBe(6)
+  for (const name of names) expect(name).toMatch(/^[가-힣]+$/)
+  expect(await status($)).toBe(first)
+  const ui = await mountPane($, 120, 40)
+  const rows = (await paneRows(ui)).join('\n')
+  for (const name of names) expect(rows).toContain(`${name ?? ''} 【부장】 5년차`)
+  await ui.unmount()
+})
+
+test('employees get English names in English', EN, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[Research] Read the code', 'sonnet', 'low')
+  expect(await status($)).toMatch(/└ (📨 )?[A-Z][a-z]+ \[Manager\] 1y ✓ Read the code/)
+})
+
+test('a finished employee reports to the chairman until the next prompt', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 로그인 API 구현', 'opus', 'high')
+  await hire($, '[QA팀] 회귀 테스트', 'haiku', 'low')
+
+  const text = await status($)
+  const lines = text.split('\n')
+  expect(lines[1]).toMatch(/^📨 보고: QA팀 \S+ \[사원\] 1년차 — 회귀 테스트$/)
+  expect(lines[2]).toMatch(/^📨 보고: 개발팀 \S+ 【부장】 5년차 — 로그인 API 구현$/)
+  expect(text).toContain('│ 📨 🧪 QA팀 │')
+
+  const band = await mountBand($)
+  expect((await band.find({ type: 'Text' }))?.text).toMatch(/👔 CHAIRMAN · 근무중 0명 · 부서 2개 · 🤖 자율 · 📨 QA팀 \S+ 보고/)
+  await band.unmount()
+
+  await $.prompt.submit(submit('다음 지시'))
+  expect(await status($)).not.toContain('📨')
+})
+
+test('a background employee reports through agent.report', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'bg-1' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[문서팀] README 정리', 'sonnet', 'medium')
+  const working = await status($)
+  expect(working).toContain('● README 정리')
+  expect(working).not.toContain('📨')
+
+  await report($, 'bg-1')
+  const reported = await status($)
+  expect(reported).toMatch(/📨 보고: 문서팀 \S+ \[과장\] 3년차 — README 정리/)
+  expect(reported).toContain('✓ README 정리')
+})
+
+test('the working marker blinks while someone works and stops after', KO, async ($, on) => {
+  const clock = engine(on, { result: { status: 'async_launched', agentId: 'bg-2' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 긴 작업', 'opus', 'high')
+
+  const ui = await mountPane($, 100, 30)
+  const marker = async () => (await ui.findAll({ type: 'Text' })).find(found => found.text === '●')
+  const phases: boolean[] = []
+  for (let i = 0; i < 4; i++) {
+    const found = await marker()
+    expect(found).toBeDefined()
+    phases.push(found?.props.dimColor === true)
+    await clock.advance(600)
+  }
+  expect(phases).toEqual([false, true, false, true])
+
+  await report($, 'bg-2')
+  await clock.advance(600)
+  const settled = (await ui.findAll({ type: 'Text' })).map(found => `${found.text}:${String(found.props.dimColor)}`).join('|')
+  await clock.advance(1800)
+  expect((await ui.findAll({ type: 'Text' })).map(found => `${found.text}:${String(found.props.dimColor)}`).join('|')).toBe(settled)
+  expect(await marker()).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the pane centers the chart block and opens large', KO, async ($, on) => {
+  const opened: unknown[] = []
+  engine(on, { opened })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  expect(opened[0]).toMatchObject({ id: 'chairman-office', rows: 400, columns: 400, placement: 'full' })
+  await hire($, '[개발팀] 로그인', 'opus', 'high')
+  await hire($, '[QA팀] 회귀', 'haiku', 'low')
+
+  const ui = await mountPane($, 140, 60)
+  const rows = await paneRows(ui)
+  const body = rows.filter(row => !row.startsWith('👔 사장 모드') && !row.startsWith('📨 보고'))
+  const lead = (row: string) => row.length - row.trimStart().length
+  expect(rows[0]?.startsWith('👔 사장 모드 ON')).toBe(true)
+  expect(Math.min(...body.filter(row => row.trim() !== '').map(lead))).toBeGreaterThan(10)
+  await ui.unmount()
+})
+
+test('autonomous direction is on by default and toggles', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  const opened = await $.command.run({ ...RUN, args: 'on' })
+  expect(opened.context?.[0]).toContain('## Autonomous direction: ON')
+  expect(await status($)).toContain('🤖 자율')
+
+  const off = await $.command.run({ ...RUN, args: 'auto' })
+  expect(off.text).toContain('자율 지시를 껐습니다')
+  expect(off.context?.[0]).toContain('## Autonomous direction: OFF')
+  expect(await status($)).not.toContain('🤖 자율')
+  const band = await mountBand($)
+  expect((await band.find({ type: 'Text' }))?.text).not.toContain('🤖')
+  await band.unmount()
+
+  const back = await $.command.run({ ...RUN, args: 'auto on' })
+  expect(back.text).toContain('자율 지시를 켰습니다')
+  const reminded = await $.prompt.submit(submit('일 해'))
+  expect(JSON.stringify(reminded)).toContain('[자율 지시 ON]')
+})
+
+test('two-level departments roll up counts and draw team subtrees', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발본부/백엔드팀] API', 'opus', 'high')
+  await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium')
+  await hire($, '[개발본부/프론트엔드팀] 화면', 'sonnet', 'low')
+  await hire($, '[개발본부/백엔드팀/결제/깊은] 결제', 'haiku', 'low')
+  const text = await status($)
+  expect(text).toContain('💻 개발본부 │')
+  expect(text).toContain('💻 개발본부 (근무중 0 · 완료 4 · 누적 4명)')
+  expect(text).toContain('백엔드팀 (근무중 0 · 완료 2 · 누적 2명)')
+  expect(text).toContain('프론트엔드팀 (근무중 0 · 완료 1 · 누적 1명)')
+  expect(text).toContain('백엔드팀/결제/깊은 (근무중 0 · 완료 1 · 누적 1명)')
+  expect(text).toContain('부서 1')
+})
+
+test('fire by name, by department, done and all; ambiguity asks', KO, async ($, on) => {
+  const stops: string[] = []
+  engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 로그인', 'opus', 'high', { tool_use_id: 't1' })
+  await spawn($, 't1')
+  await hire($, '[QA팀] 회귀', 'haiku', 'low', { tool_use_id: 't2' })
+  await spawn($, 't2')
+  await hire($, '[문서팀] README', 'sonnet', 'low', { tool_use_id: 't3' })
+  await spawn($, 't3')
+  await report($, 'agent-t3')
+
+  const before = await status($)
+  const name = /[├└] (?:📨 )?(\S+) 【부장】 5년차 ● 로그인/.exec(before)?.[1] ?? ''
+  expect(name).not.toBe('')
+
+  const fired = await $.command.run({ ...RUN, args: `해고 ${name}` })
+  expect(fired.text).toContain('🔥 1명 해고')
+  expect(fired.text).toContain('근무중 1명 중단')
+  expect(stops).toEqual(['agent-t1'])
+  expect(fired.context?.[0]).toContain('The user fired these employees')
+  const after = await status($)
+  expect(after).not.toContain('로그인')
+  expect(after).toContain('해고 1')
+
+  const done = await $.command.run({ ...RUN, args: 'fire done' })
+  expect(done.text).toContain('🔥 1명 해고')
+  expect(await status($)).not.toContain('README')
+
+  const none = await $.command.run({ ...RUN, args: 'fire 없는사람' })
+  expect(none.text).toContain('해당하는 직원이 없습니다')
+
+  const ask = await $.command.run({ ...RUN, args: 'fire QA팀' })
+  expect(ask.text).toContain('/chairman fire QA팀 확인')
+  expect(stops).toEqual(['agent-t1'])
+  expect(await status($)).toContain('회귀')
+
+  const byDept = await $.command.run({ ...RUN, args: 'fire QA팀 확인' })
+  expect(byDept.text).toContain('🔥 1명 해고')
+  expect(stops).toEqual(['agent-t1', 'agent-t2'])
+})
+
+test('fire all asks first while anyone is working', KO, async ($, on) => {
+  const stops: string[] = []
+  engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 하나', 'opus', 'high', { tool_use_id: 'a1' })
+  await spawn($, 'a1')
+  const ask = await $.command.run({ ...RUN, args: '해고 전체' })
+  expect(ask.text).toContain('/chairman 해고 전체 확인')
+  expect(stops).toEqual([])
+  const sure = await $.command.run({ ...RUN, args: '해고 전체 --yes' })
+  expect(sure.text).toContain('🔥 1명 해고')
+  expect(stops).toEqual(['agent-a1'])
+})
+
+test('an ambiguous name lists the matches and fires nobody', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 하나', 'opus', 'high')
+  await hire($, '[QA팀] 둘', 'opus', 'high')
+  const reply = await $.command.run({ ...RUN, args: 'fire 개발팀/없는이름' })
+  expect(reply.text).toContain('해당하는 직원이 없습니다')
+  const both = await $.command.run({ ...RUN, args: 'fire all' })
+  expect(both.text).toContain('🔥 2명 해고')
+})
+
+test('disband asks first for working or whole divisions, and removes the unit', KO, async ($, on) => {
+  const stops: string[] = []
+  engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발본부/백엔드팀] API', 'opus', 'high', { tool_use_id: 'd1' })
+  await spawn($, 'd1')
+  await hire($, '[개발본부/프론트엔드팀] 화면', 'sonnet', 'low', { tool_use_id: 'd2' })
+  await spawn($, 'd2')
+  await report($, 'agent-d2')
+
+  const front = await $.command.run({ ...RUN, args: '폭파 개발본부/프론트엔드팀' })
+  expect(front.text).toBe('💥 개발본부/프론트엔드팀 폭파! 직원 1명 해고')
+  expect(await status($)).not.toContain('프론트엔드팀')
+
+  const ask = await $.command.run({ ...RUN, args: '폭파 개발본부/백엔드팀' })
+  expect(ask.text).toContain('/chairman 폭파 개발본부/백엔드팀 확인')
+  expect(stops).toEqual([])
+  expect(await status($)).toContain('백엔드팀')
+
+  const yes = await $.command.run({ ...RUN, args: '폭파 개발본부/백엔드팀 확인' })
+  expect(yes.text).toBe('💥 개발본부/백엔드팀 폭파! 직원 1명 해고 (근무중 1명 중단)')
+  expect(stops).toEqual(['agent-d1'])
+  const text = await status($)
+  expect(text).not.toContain('백엔드팀')
+  expect(text).toContain('아직 직원이 없습니다')
+
+  await hire($, '[개발본부/백엔드팀] 다시', 'opus', 'high')
+  const division = await $.command.run({ ...RUN, args: 'disband 개발본부' })
+  expect(division.text).toContain('확인')
+  const sure = await $.command.run({ ...RUN, args: 'disband 개발본부 --yes' })
+  expect(sure.text).toContain('💥 개발본부 폭파!')
+})
+
+test('the Partner tool runs the partner CLI with argv and returns a string', KO, async ($, on) => {
+  const spawned: string[][] = []
+  engine(on, { installed: ['agy'], spawned, partnerOutput: 'looks good' })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  const allowed = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: 'review "a; rm -rf /" safely', department: 'QA팀' } as never)
+  expect(allowed.deny).toBeUndefined()
+  expect(typeof allowed.result).toBe('string')
+  expect(allowed.result).toContain('looks good')
+  expect(allowed.result).toContain('Antigravity (agy) delivered')
+  expect(spawned).toEqual([['agy', '-p', 'review "a; rm -rf /" safely']])
+  const text = await status($)
+  expect(text).toContain('🤝 Antigravity')
+  expect(text).toContain('✓ review')
+  expect(text).toContain('(QA팀 발주)')
+  expect(text).toContain('📨 납품: Antigravity')
+
+  const missing = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'codex', task: 'x' } as never)
+  expect(missing.deny ?? missing.text).toContain('not available')
+})
+
+test('a partner CLI run from a subagent Bash call is tracked, and fire terminates the partner', KO, async ($, on) => {
+  engine(on, { installed: ['agy'], result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[QA팀] 교차 검증', 'sonnet', 'low', { tool_use_id: 'q1' })
+  await spawn($, 'q1')
+  await $.tool.call({ tool: 'Bash', command: 'agy -p "check this"', agentId: 'agent-q1' } as never)
+  expect(await status($)).toContain('🤝 Antigravity')
+
+  const partners = await $.command.run({ ...RUN, args: 'partners' })
+  expect(partners.text).toContain('Antigravity (agy, agy): 사용 가능')
+  expect(partners.text).toContain('npm install -g @openai/codex')
+
+  const fired = await $.command.run({ ...RUN, args: 'disband agy' })
+  expect(fired.text).toContain('💥 Antigravity 협력 관계 폭파!')
+  expect(await status($)).not.toContain('🤝 Antigravity')
+})
+
+test('the demo fills a sample office and clears again', KO, async ($, on) => {
+  const opened: unknown[] = []
+  engine(on, { opened })
+  await start($)
+  const demo = await $.command.run({ ...RUN, args: '데모' })
+  expect(demo.isTextDisplayOnly).toBe(true)
+  expect(demo.text).toContain('데모 사무실을 채웠습니다')
+  expect(opened.length).toBe(1)
+  const text = await status($)
+  expect(text).toContain('개발본부')
+  expect(text).toContain('⭐')
+  expect(text).toContain('📨 보고')
+  expect(text).toContain('🤝 Codex')
+  expect(text).toContain('✗')
+  const off = await $.command.run({ ...RUN, args: 'demo off' })
+  expect(off.text).toContain('데모 데이터를 지웠습니다')
+  const cleared = await status($)
+  expect(cleared).toContain('아직 직원이 없습니다')
+  expect(cleared).not.toContain('Codex')
+})
+
+test('a lead hires interns from its own loop; they linger, vanish and are counted apart', KO, async ($, on) => {
+  const stops: string[] = []
+  const clock = engine(on, { stops, result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
+  await spawn($, 'L')
+  await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'M' })
+  await spawn($, 'M')
+  await hire($, 'grep 조사', 'haiku', 'low', { tool_use_id: 'I', agentId: 'agent-L' })
+  await spawn($, 'I', 'claude-opus-5-5', 'agent-L')
+
+  const text = await status($)
+  expect(text).toMatch(/【부장】 5년차 팀장 ● API/)
+  expect(text).toContain('↳ 인턴')
+  expect(text).toContain('● grep 조사')
+  expect(text).toContain('인턴 1명 거쳐감')
+  expect(text).toContain('누적 2명')
+
+  const denied = await hire($, '[개발본부/백엔드팀] 더 깊이', 'haiku', 'low', { agentId: 'agent-I' })
+  expect(denied.deny ?? denied.text).toContain('인턴은 채용할 수 없습니다')
+
+  await report($, 'agent-I')
+  expect(await status($)).toContain('✓ grep 조사')
+  await clock.advance(5000)
+  const gone = await status($)
+  expect(gone).not.toContain('grep 조사')
+  expect(gone).toContain('인턴 1명 거쳐감')
+
+  await hire($, '조회', 'haiku', 'low', { tool_use_id: 'I2', agentId: 'agent-L' })
+  await spawn($, 'I2', 'claude-opus-5-5', 'agent-L')
+  const name = /[├└] (?:📨 )?(\S+) 【부장】 5년차 팀장/.exec(await status($))?.[1] ?? ''
+  const fired = await $.command.run({ ...RUN, args: `fire ${name}` })
+  expect(fired.text).toContain('🔥 2명 해고')
+  expect(stops).toEqual(['agent-L', 'agent-I2'])
+  const after = await status($)
+  expect(after).not.toContain('조회')
+  expect(after).toContain('DB')
+})
+
+test('the Chairman can hire an intern itself with the (인턴) marker', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[QA팀] (인턴) 로그 정리', 'haiku', 'low')
+  const text = await status($)
+  expect(text).toContain('↳ 인턴')
+  expect(text).toContain('인턴 1명 거쳐감')
+  expect(text).not.toContain('누적 1명')
+})
+
+test('SendMessage re-engages an employee: back to working with a counter', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발팀] 로그인', 'opus', 'high', { tool_use_id: 'r1' })
+  await spawn($, 'r1')
+  await report($, 'agent-r1')
+  expect(await status($)).toContain('✓ 로그인')
+
+  await $.tool.call({ tool: 'SendMessage', to: 'agent-r1', message: '테스트도 추가해 주세요' } as never)
+  const once = await status($)
+  expect(once).toContain('↻1 ● 로그인')
+  const name = /[├└] (\S+) 【부장】 5년차/.exec(once)?.[1] ?? ''
+  await report($, 'agent-r1')
+  await $.tool.call({ tool: 'SendMessage', to: name, message: '하나 더' } as never)
+  expect(await status($)).toContain('↻2 ● 로그인')
+})
+
+test('the company is named after the folder, then by the Company tool, and the user wins', KO, async ($, on) => {
+  engine(on, { installed: ['agy'] })
+  await start($, '/Users/someone/payments-app')
+  await $.command.run({ ...RUN, args: 'on' })
+  expect(await status($)).toContain('🏢 Payments App 주식회사')
+
+  const named = await $.tool.call({ tool: 'mcp__chairman__Company', name: '페이플로우', partners: { agy: '원장 연구소' } } as never)
+  expect(typeof named.result).toBe('string')
+  expect(named.result).toContain('페이플로우')
+  await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: '검토' } as never)
+  const themed = await status($)
+  expect(themed).toContain('🏢 페이플로우')
+  expect(themed).toContain('┌─ 페이플로우 ─')
+  expect(themed).toContain('🤝 원장 연구소 (Antigravity)')
+  expect((await paneRows(await mountBand($))).join('\n')).toContain('원장 연구소 (Antigravity)')
+
+  const mine = await $.command.run({ ...RUN, args: 'name 내 회사' })
+  expect(mine.text).toContain('"내 회사"')
+  const kept = await $.tool.call({ tool: 'mcp__chairman__Company', name: '다른 이름' } as never)
+  expect(kept.result).toContain("Kept the user's company name")
+  expect(await status($)).toContain('🏢 내 회사')
+
+  await $.command.run({ ...RUN, args: 'name --auto' })
+  await $.tool.call({ tool: 'mcp__chairman__Company', name: '다른 이름' } as never)
+  expect(await status($)).toContain('🏢 다른 이름')
+})
+
+test('only engine continuations count autonomous cycles; a typed command resets them', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  const first = await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect(JSON.stringify(first)).toContain('자율 후속 1회째(최대 5회)')
+  await turn($, 'c1')
+  const typed = await $.prompt.submit(submit('/chairman status', 'composer', 'chairman'))
+  expect(JSON.stringify(typed)).not.toContain('자율 후속')
+  await turn($, 'u1')
+  const again = await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect(JSON.stringify(again)).toContain('자율 후속 1회째(최대 5회)')
+  for (let i = 0; i < 3; i++) {
+    await turn($, `c${i + 2}`)
+    await $.prompt.submit(submit('작업 알림', 'auto-continuation'))
+  }
+  await turn($, 'c5')
+  const capped = await $.prompt.submit(submit('작업 알림', 'scheduled-trigger'))
+  expect(JSON.stringify(capped)).toContain('자율 순환 상한에 도달했습니다(사용자 입력 없이 후속 5/5회)')
+})
+
+test('five employees finishing in one turn count one autonomous cycle', KO, async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await $.prompt.submit(submit('일 해'))
+  await turn($, 'u1')
+  const notes: string[] = []
+  notes.push(JSON.stringify(await $.prompt.submit(submit('작업 알림', 'task-notification'))))
+  for (let i = 0; i < 4; i++) notes.push(JSON.stringify(await $.prompt.submit(submit('작업 알림', 'task-notification'))))
+  await turn($, 'c1')
+  for (let i = 0; i < 5; i++) notes.push(JSON.stringify(await $.prompt.submit(submit('작업 알림', 'task-notification', undefined, 'c1'))))
+  expect(notes.filter(note => note.includes('자율 후속')).length).toBe(1)
+  expect(notes[0]).toContain('자율 후속 1회째(최대 5회)')
+  await turn($, 'c2')
+  const next = await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect(JSON.stringify(next)).toContain('자율 후속 2회째(최대 5회)')
+  await $.prompt.submit(submit('주인 핑', 'slack-ping'))
+  await turn($, 'u2')
+  const reset = await $.prompt.submit(submit('작업 알림', 'task-notification'))
+  expect(JSON.stringify(reset)).toContain('자율 후속 1회째(최대 5회)')
+})
+
+test('the Partner and Company tools are hidden and refused while the mode is off', KO, async ($, on) => {
+  const spawned: string[][] = []
+  engine(on, { installed: ['agy'], spawned })
+  await start($)
+  const offer = (tool: string) => $.tool.offer({ tool, provider: { plugin: 'chairman' }, for: 'list' } as never)
+  expect((await offer('mcp__chairman__Partner')).isOffered).toBe(false)
+  expect((await offer('mcp__chairman__Company')).isOffered).toBe(false)
+  expect((await offer('Bash')).isOffered).toBe(true)
+  const partner = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'agy', task: 'x' } as never)
+  expect(partner.deny ?? partner.text).toContain('Chairman mode is off')
+  const named = await $.tool.call({ tool: 'mcp__chairman__Company', name: '몰래' } as never)
+  expect(named.deny ?? named.text).toContain('Chairman mode is off')
+  expect(spawned).toEqual([])
+  await $.command.run({ ...RUN, args: 'on' })
+  expect((await offer('mcp__chairman__Partner')).isOffered).toBe(true)
+  expect(await status($)).not.toContain('몰래')
+})
+
+test('only leads and heads hire interns; another employee is told to ask its lead', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' } })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[개발본부/백엔드팀] (팀장) API', 'opus', 'high', { tool_use_id: 'L' })
+  await spawn($, 'L')
+  await hire($, '[개발본부/백엔드팀] DB', 'sonnet', 'medium', { tool_use_id: 'M' })
+  await spawn($, 'M')
+  const denied = await hire($, '조사', 'haiku', 'low', { tool_use_id: 'X', agentId: 'agent-M' })
+  expect(denied.deny ?? denied.text).toContain('팀장에게 고용을 요청하세요')
+  const text = await status($)
+  expect(text).not.toContain('조사')
+  expect(text).not.toContain('인턴 1명 거쳐감')
+  const allowed = await hire($, '조회', 'haiku', 'low', { tool_use_id: 'Y', agentId: 'agent-L' })
+  expect(allowed.deny).toBeUndefined()
+  expect(await status($)).toContain('인턴 1명 거쳐감')
+})
+
+test('an unmarked lead is the top rank, with inherit ranked as the main model', KO, async ($, on) => {
+  engine(on, { result: { status: 'async_launched', agentId: 'x' }, spawnModel: '' })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await hire($, '[QA팀] 회귀', 'sonnet', 'low', { tool_use_id: 'S' })
+  await spawn($, 'S', 'claude-haiku-4')
+  await $.tool.call({ tool: 'Agent', description: '[QA팀] 검토', prompt: 'x', tool_use_id: 'U' } as never)
+  await spawn($, 'U', 'claude-haiku-4')
+  const byInherit = await hire($, '조회', 'haiku', 'low', { agentId: 'agent-U' })
+  expect(byInherit.deny ?? byInherit.text).toContain('팀장에게 고용을 요청하세요')
+  const bySonnet = await hire($, '조회', 'haiku', 'low', { agentId: 'agent-S' })
+  expect(bySonnet.deny).toBeUndefined()
+})
+
+test('disbanding a partner with working contracts asks first', KO, async ($, on) => {
+  engine(on, { installed: ['agy'] })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await $.command.run({ ...RUN, args: 'demo' })
+  const ask = await $.command.run({ ...RUN, args: '폭파 codex' })
+  expect(ask.text).toContain('/chairman 폭파 codex 확인')
+  expect(await status($)).toContain('🤝 Codex')
+  const sure = await $.command.run({ ...RUN, args: '폭파 codex 확인' })
+  expect(sure.text).toContain('💥 Codex 협력 관계 폭파!')
+  expect(await status($)).not.toContain('🤝 Codex')
+})
+
+test('/chairman partners says why an auto-approving partner is gated', { options: { language: 'en' } }, async ($, on) => {
+  engine(on, { installed: ['opencode'] })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  const listed = await $.command.run({ ...RUN, args: 'partners' })
+  expect(listed.text).toMatch(/OpenCode \(opencode, opencode\): unsafe by default \(.+\): add it to the partnerUnattended option/)
+  const refused = await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'opencode', task: 'x' } as never)
+  expect(refused.deny ?? refused.text).toContain('partnerUnattended')
+})
+
+test('goose runs with GOOSE_MODE=approve unless unattended', KO, async ($, on) => {
+  const envs: unknown[] = []
+  engine(on, { installed: ['goose'], envs })
+  await start($)
+  await $.command.run({ ...RUN, args: 'on' })
+  await $.tool.call({ tool: 'mcp__chairman__Partner', partner: 'goose', task: 'x' } as never)
+  expect(envs).toEqual([{ GOOSE_MODE: 'approve' }])
 })

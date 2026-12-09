@@ -1,9 +1,58 @@
 {
   "name": "chairman",
-  "version": "0.1.0",
-  "description": "사장 모드: 이 세션은 지시만 하고 모든 일을 부서별 직원(subagent)에게 맡깁니다. 조직도를 ASCII 아트로 보여줍니다.",
-  "author": { "name": "oh-my-mintchoco" },
+  "version": "0.2.0",
+  "description": "Chairman mode: this session only gives orders and delegates every task to department employees (subagents), with a live ASCII org chart. Ranks follow the model, years follow the effort.",
+  "author": {
+    "name": "oh-my-mintchoco"
+  },
   "license": "MIT",
   "repository": "https://github.com/oh-my-mintchoco/Chairman",
-  "types": "./types/index.d.ts"
+  "keywords": [
+    "chairman",
+    "delegation",
+    "subagents",
+    "org-chart",
+    "orchestration",
+    "i18n"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Language of the chairman's replies, chart and prompts: ko (default), en, ja, zh-CN, or auto. auto follows the Claude Code language setting, then LC_ALL/LC_MESSAGES/LANG, else English.",
+      "options": [
+        "auto",
+        "en",
+        "ko",
+        "ja",
+        "zh-CN"
+      ],
+      "default": "ko"
+    },
+    "partnerTemplates": {
+      "type": "string",
+      "title": "Partner command templates",
+      "description": "Override or add partner CLIs, one per line or separated by ';': id=command args {task}. Example: codex=codex exec --skip-git-repo-check {task}",
+      "default": ""
+    },
+    "enabledPartners": {
+      "type": "string",
+      "title": "Enabled unverified partners",
+      "description": "Comma-separated partner ids whose built-in command is not verified yet but should be used anyway, e.g. cursor,cline",
+      "default": ""
+    },
+    "partnerUnattended": {
+      "type": "string",
+      "title": "Unattended partners (dangerous)",
+      "description": "Comma-separated partner ids (or all) that run with their auto-approve flags. Leave empty to keep every partner in its safe mode.",
+      "default": ""
+    },
+    "autoMaxCycles": {
+      "type": "number",
+      "title": "Autonomous cycle cap",
+      "description": "How many follow-up rounds the Chairman may run in autonomous mode without new user input before it stops and reports the backlog.",
+      "default": 5
+    }
+  }
 }

@@ -1,40 +1,199 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, StateDollar } from 'claude-code'
+import type { CoreEngineInterface, Register, StateDollar, Timer } from 'claude-code'
 
-import type { ChairmanEmployee, ChairmanOffice, ChairmanStatus } from '../types'
-import { parseDepartment, rankOf, renderChart, renderChartRows, yearsOf } from './chart'
-import type { ChartTone } from './chart'
-import { ALLOWED_TOOLS, CHAIRMAN_REMINDER, CHAIRMAN_SECTION, DENY_REASON, OFF_NOTE } from './prompt'
+import type { ChairmanCompany, ChairmanEmployee, ChairmanEngagement, ChairmanEngagementStatus, ChairmanOffice, ChairmanReport, ChairmanStatus } from '../types'
+import {
+  isIntern,
+  latestReports,
+  leaderOf,
+  outranks,
+  placeOf,
+  parseDepartment,
+  pickName,
+  rankOf,
+  companyTitle,
+  renderChart,
+  renderPaneRows,
+  splitPath,
+  yearsOf,
+} from './chart'
+import type { ChartSegment } from './chart'
+import { OPTION_DEFAULT_LOCALE, chairmanSection, isLocale, localeFromName, reminderOf, resolveLocale, stringsOf } from './i18n'
+import type { Locale, SectionPartner } from './i18n'
+import { CONFIRM_WORDS, DISBAND_VERBS, FIRE_VERBS, describeMember, isActive, matchFire, matchUnit, pathOf, withoutUnit } from './office'
+import { detectPartnerCommand, findPartner, isEngageable, isGated, partnerArgv, partnerInputError, partnerRegistry } from './partners'
+import type { PartnerSpec } from './partners'
+import { ALLOWED_TOOLS, COMPANY_TOOL, PARTNER_TOOL } from './prompt'
 
 const PANE = 'chairman-office'
-const PANE_TITLE = 'Chairman · 조직도'
-const STATUS_TEXT = '👔 사장 모드'
+const PANE_ROWS = 400
+const PANE_COLUMNS = 400
 const MAX_STAFF = 60
+const MAX_REPORTS = 5
+const MAX_ENGAGEMENTS = 30
+const MAX_OUTPUT = 60000
+const BLINK_MS = 600
+const INTERN_LINGER_MS = 5000
+const ARGUMENT_HINT = '[on|off|status|auto|fire <target>|disband <target>|partners|demo|name <company>]'
 
 const isOn = atom({ plugin: 'chairman', key: 'isOn' } as const, false)
+const autoOn = atom({ plugin: 'chairman', key: 'autoOn' } as const, true)
+const autoCycles = atom({ plugin: 'chairman', key: 'autoCycles' } as const, 0)
 const docksPane = atom({ plugin: 'chairman', key: 'docksPane' } as const, false)
+const blink = atom({ plugin: 'chairman', key: 'blink' } as const, true)
+const installedPartners = atom({ plugin: 'chairman', key: 'installedPartners' } as const, [] as string[])
 const staff = atom({ plugin: 'chairman', key: 'staff' } as const, [] as ChairmanEmployee[], {
   shape: 'staff-1',
 })
 const hired = atom({ plugin: 'chairman', key: 'hired' } as const, {} as Record<string, number>, {
   shape: 'hired-1',
 })
+const fired = atom({ plugin: 'chairman', key: 'fired' } as const, {} as Record<string, number>, {
+  shape: 'fired-1',
+})
+const interns = atom({ plugin: 'chairman', key: 'interns' } as const, {} as Record<string, number>, {
+  shape: 'interns-1',
+})
+const reports = atom({ plugin: 'chairman', key: 'reports' } as const, [] as ChairmanReport[], {
+  shape: 'reports-1',
+})
+const company = atom({ plugin: 'chairman', key: 'company' } as const, {} as ChairmanCompany, {
+  shape: 'company-1',
+})
+const folder = atom({ plugin: 'chairman', key: 'folder' } as const, '')
+const engagements = atom({ plugin: 'chairman', key: 'engagements' } as const, [] as ChairmanEngagement[], {
+  shape: 'engagements-1',
+})
 
-async function officeOf($: StateDollar): Promise<ChairmanOffice> {
+type LocaleDollar = Pick<CoreEngineInterface, 'settings' | 'env'>
+type ClockDollar = StateDollar & Pick<CoreEngineInterface, 'clock'>
+type AgentDollar = StateDollar & Pick<CoreEngineInterface, 'agent'>
+type Reply = { text: string; context?: string[]; isTextDisplayOnly?: true }
+
+const PARTNER_WORDS: ReadonlySet<string> = new Set(['partners', '협력사', '協力会社', '合作伙伴'])
+const DEMO_WORDS: ReadonlySet<string> = new Set(['demo', '데모', 'デモ', '演示'])
+const USER_ORIGINS: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk', 'slack-ping'])
+const CONTINUATION_ORIGINS: ReadonlySet<string> = new Set(['task-notification', 'scheduled-trigger', 'auto-continuation'])
+const NAME_WORDS: ReadonlySet<string> = new Set(['name', '이름', '社名', '名称'])
+const MODE_TOOLS: ReadonlySet<string> = new Set([PARTNER_TOOL, COMPANY_TOOL])
+const MODE_ONLY = 'Chairman mode is off, so this tool is unavailable. The user turns Chairman mode on with /chairman.'
+
+let chosenLanguage: unknown = OPTION_DEFAULT_LOCALE
+let maxCycles = 5
+let cycleArmed = false
+let mainModel: string | undefined
+let cachedLocale: Locale | undefined
+let blinker: Timer | undefined
+let registry: PartnerSpec[] = partnerRegistry({ templates: '', enabled: '' })
+const running = new Map<string, () => unknown>()
+
+export function cyclesOf(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 5
+}
+
+function partnerNames(themed: Readonly<Record<string, string>> = {}): Record<string, string> {
+  return Object.fromEntries(
+    registry.map(one => {
+      const title = companyTitle(themed[one.id])
+      return [one.id, title === undefined || title === one.displayName ? one.displayName : `${title} (${one.displayName})`]
+    }),
+  )
+}
+
+export function folderCompany(cwd: string, locale: Locale): string {
+  const base = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
+  const words = base.replace(/\.git$/i, '').split(/[-_\s.]+/).filter(Boolean)
+  if (words.length === 0) return ''
+  const title = words.map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+  return stringsOf(locale).companyDefault(title)
+}
+
+async function companyName($: StateDollar, locale: Locale): Promise<string | undefined> {
+  const named = (await read($, company)).name
+  if (named !== undefined && named.trim() !== '') return named
+  const cwd = await read($, folder)
+  const fallback = cwd === '' ? '' : folderCompany(cwd, locale)
+  return fallback === '' ? undefined : fallback
+}
+
+async function detectLocale($: LocaleDollar): Promise<Locale> {
+  if (isLocale(chosenLanguage)) return chosenLanguage
+  let setting: unknown
+  try {
+    setting = await $.settings.read({ key: 'language' })
+  } catch {}
+  if (localeFromName(setting) !== undefined) return resolveLocale(chosenLanguage, { setting })
+  const env: (string | undefined)[] = []
+  try {
+    env.push(await $.env.get('LC_ALL'), await $.env.get('LC_MESSAGES'), await $.env.get('LANG'))
+  } catch {}
+  return resolveLocale(chosenLanguage, { setting, env })
+}
+
+async function refresh($: LocaleDollar): Promise<Locale> {
+  cachedLocale = await detectLocale($)
+  return cachedLocale
+}
+
+async function localeOf($: LocaleDollar): Promise<Locale> {
+  return cachedLocale ?? refresh($)
+}
+
+async function officeOf($: StateDollar, locale: Locale): Promise<ChairmanOffice> {
+  const list = await read($, staff)
   return {
     isOn: await read($, isOn),
-    staff: await read($, staff),
+    isAuto: await read($, autoOn),
+    staff: list.map(one => ({ ...one, rank: rankOf(one.model, locale), years: yearsOf(one.effort, locale) })),
     hired: await read($, hired),
+    fired: await read($, fired),
+    interns: await read($, interns),
+    reports: await read($, reports),
+    engagements: await read($, engagements),
+    partnerNames: partnerNames((await read($, company)).partners),
+    ...(mainModel !== undefined ? { mainModel } : {}),
+    ...(await companyName($, locale).then(name => (name === undefined ? {} : { company: name }))),
   }
+}
+
+async function availablePartners($: StateDollar): Promise<SectionPartner[]> {
+  const installed = new Set(await read($, installedPartners))
+  return registry
+    .filter(one => isEngageable(one, installed))
+    .map(one => ({ id: one.id, displayName: one.displayName, vendor: one.vendor }))
+}
+
+async function sectionOf($: StateDollar, locale: Locale): Promise<string> {
+  return chairmanSection(locale, await read($, autoOn), await availablePartners($), maxCycles)
+}
+
+async function detectPartners($: StateDollar & Pick<CoreEngineInterface, 'process'>): Promise<void> {
+  const found: string[] = []
+  await Promise.all(
+    registry.map(async one => {
+      try {
+        const ran = await $.process.run(['which', one.bin], { timeoutMs: 3000 })
+        if (ran.exitCode === 0 && ran.stdout.trim() !== '') found.push(one.id)
+      } catch {}
+    }),
+  )
+  await update($, installedPartners, () => registry.map(one => one.id).filter(id => found.includes(id)))
+}
+
+function offerTools($: Pick<CoreEngineInterface, 'ui'>): void {
+  try {
+    $.ui.invalidate('tool.offer')
+  } catch {}
 }
 
 function setStatus(list: ChairmanEmployee[], match: (one: ChairmanEmployee) => boolean, status: ChairmanStatus, agentId?: string): ChairmanEmployee[] {
   return list.map(one =>
-    match(one) ? { ...one, status, ...(agentId !== undefined ? { agentId } : {}) } : one,
+    match(one) && one.status !== 'fired' ? { ...one, status, ...(agentId !== undefined ? { agentId } : {}) } : one,
   )
 }
 
-function statusOfResult(result: unknown): ChairmanStatus {
+function statusOfResult(result: unknown): 'working' | 'done' {
   if (result !== null && typeof result === 'object' && 'status' in result) {
     const status = (result as { status?: unknown }).status
     if (typeof status === 'string' && status.includes('launched')) return 'working'
@@ -50,70 +209,586 @@ function agentIdOfResult(result: unknown): string | undefined {
   return undefined
 }
 
-const TONES: Record<ChartTone, { color?: string; dimColor?: boolean; bold?: boolean }> = {
-  header: { color: 'claude', bold: true },
-  ceo: { bold: true },
-  line: {},
-  dept: { bold: true },
-  working: { color: 'success' },
-  done: { dimColor: true },
-  failed: { color: 'error' },
-  empty: { dimColor: true },
+function textProps(segment: ChartSegment, phase: boolean): { color?: string; dimColor?: boolean; bold?: boolean } {
+  const dim = segment.dim === true || (segment.blink === true && !phase)
+  return {
+    ...(segment.color !== undefined ? { color: segment.color } : {}),
+    ...(dim ? { dimColor: true } : {}),
+    ...(segment.bold === true ? { bold: true } : {}),
+  }
 }
 
-export const register: Register = on => {
+async function isInternLoop($: StateDollar, agentId: string): Promise<boolean> {
+  return (await read($, staff)).some(one => one.agentId === agentId && isIntern(one))
+}
+
+function leadsUnit(list: readonly ChairmanEmployee[], one: ChairmanEmployee): boolean {
+  if (one.isLead === true || one.isHead === true) return true
+  const place = placeOf(one)
+  if (leaderOf(list, pathOf(one), mainModel)?.id === one.id) return true
+  return place.team !== undefined && leaderOf(list, place.division, mainModel)?.id === one.id
+}
+
+async function isNonLead($: StateDollar, agentId: string): Promise<boolean> {
+  const list = await read($, staff)
+  const caller = list.find(one => one.agentId === agentId && isActive(one) && !isIntern(one))
+  return caller !== undefined && !leadsUnit(list, caller)
+}
+
+async function nameCompany($: StateDollar, input: { name?: unknown; tagline?: unknown; partners?: unknown }): Promise<string> {
+  const now = await read($, company)
+  const wanted = companyTitle(typeof input.name === 'string' ? input.name : undefined)
+  const themed: Record<string, string> = { ...(now.partners ?? {}) }
+  if (input.partners !== null && typeof input.partners === 'object') {
+    for (const [key, value] of Object.entries(input.partners as Record<string, unknown>)) {
+      const spec = findPartner(registry, key)
+      const title = companyTitle(typeof value === 'string' ? value.replace(/\s*\([^)]*\)\s*$/, '') : undefined)
+      if (spec !== undefined && title !== undefined) themed[spec.id] = title
+    }
+  }
+  const keepsUser = now.byUser === true && now.name !== undefined
+  const tagline = typeof input.tagline === 'string' && input.tagline.trim() !== '' ? input.tagline.trim() : now.tagline
+  const next: ChairmanCompany = {
+    ...now,
+    partners: themed,
+    ...(keepsUser || wanted === undefined ? {} : { name: wanted }),
+    ...(tagline !== undefined ? { tagline } : {}),
+  }
+  await update($, company, () => next, { lasts: 'transcript' })
+  const names = partnerNames(themed)
+  const partnerList = Object.keys(themed).map(id => names[id] ?? id)
+  return [
+    keepsUser
+      ? `Kept the user's company name "${now.name ?? ''}"; the user set it with /chairman name.`
+      : `Company name: ${next.name ?? '(unchanged)'}${next.tagline !== undefined ? ` (${next.tagline})` : ''}.`,
+    ...(partnerList.length > 0 ? [`Partners: ${partnerList.join(', ')}.`] : []),
+  ].join(' ')
+}
+
+export function partnerAnswer(spec: PartnerSpec, ok: boolean, code: number | null, out: string, err: string): string {
+  const body = (out.trim() || err.trim() || '(no output)').slice(-MAX_OUTPUT)
+  const head = ok ? `${spec.displayName} (${spec.id}) delivered, exit 0:` : `${spec.displayName} (${spec.id}) failed, exit ${String(code)}:`
+  return `${head}\n${body}`
+}
+
+function nextSeq(list: readonly { seq: number }[]): number {
+  return list.reduce((max, one) => Math.max(max, one.seq), 0) + 1
+}
+
+function usedNames(list: readonly ChairmanEmployee[]): Set<string> {
+  return new Set(list.filter(isActive).flatMap(one => (one.name !== undefined ? [one.name] : [])))
+}
+
+async function pushReport($: StateDollar, report: Omit<ChairmanReport, 'seq'>): Promise<void> {
+  await update(
+    $,
+    reports,
+    list => [{ ...report, seq: nextSeq(list) }, ...list.filter(other => other.id !== report.id)].slice(0, MAX_REPORTS),
+    { lasts: 'transcript' },
+  )
+}
+
+async function addReport($: StateDollar, id: string, status: 'done' | 'failed'): Promise<void> {
+  const one = (await read($, staff)).find(member => member.id === id)
+  if (one === undefined || one.status === 'fired' || isIntern(one)) return
+  await pushReport($, {
+    id,
+    department: one.department,
+    task: one.task,
+    status,
+    ...(one.name !== undefined ? { name: one.name } : {}),
+    ...(one.model !== undefined ? { model: one.model } : {}),
+    ...(one.effort !== undefined ? { effort: one.effort } : {}),
+  })
+}
+
+async function anyWorking($: StateDollar): Promise<boolean> {
+  if (!(await read($, isOn))) return false
+  if ((await read($, staff)).some(one => one.status === 'working')) return true
+  return (await read($, engagements)).some(one => one.status === 'working')
+}
+
+async function stopBlink($: StateDollar): Promise<void> {
+  blinker?.cancel()
+  blinker = undefined
+  if (!(await read($, blink))) await update($, blink, () => true)
+}
+
+async function tick($: ClockDollar): Promise<void> {
+  try {
+    if (!(await anyWorking($))) return await stopBlink($)
+    await update($, blink, phase => !phase)
+  } catch {}
+}
+
+async function ensureBlink($: ClockDollar): Promise<void> {
+  if (blinker !== undefined || !(await anyWorking($)) || blinker !== undefined) return
+  try {
+    blinker = $.clock.every(BLINK_MS, () => void tick($))
+  } catch {
+    blinker = undefined
+  }
+}
+
+async function removeIntern($: StateDollar, id: string): Promise<void> {
+  try {
+    await update($, staff, list => list.filter(one => !(one.id === id && isIntern(one) && one.status !== 'working')), { lasts: 'transcript' })
+  } catch {}
+}
+
+function lingerIntern($: ClockDollar, id: string): void {
+  try {
+    $.clock.after(INTERN_LINGER_MS, () => void removeIntern($, id))
+  } catch {
+    void removeIntern($, id)
+  }
+}
+
+async function pruneInterns($: StateDollar): Promise<void> {
+  const list = await read($, staff)
+  if (list.some(one => isIntern(one) && (one.status === 'done' || one.status === 'failed'))) {
+    await update($, staff, items => items.filter(one => !(isIntern(one) && (one.status === 'done' || one.status === 'failed'))), { lasts: 'transcript' })
+  }
+}
+
+async function openPane($: Pick<CoreEngineInterface, 'ui'>, locale: Locale, full: boolean): Promise<void> {
+  await $.ui.open({
+    id: PANE,
+    title: stringsOf(locale).paneTitle,
+    rows: PANE_ROWS,
+    columns: PANE_COLUMNS,
+    ...(full ? { placement: 'full' as const } : {}),
+  })
+}
+
+async function setEngagement($: StateDollar, id: string, status: ChairmanEngagementStatus): Promise<void> {
+  await update($, engagements, list => list.map(one => (one.id === id && one.status !== 'terminated' ? { ...one, status } : one)), { lasts: 'transcript' })
+}
+
+async function addEngagement($: StateDollar, engagement: Omit<ChairmanEngagement, 'seq'>): Promise<void> {
+  await update(
+    $,
+    engagements,
+    list => [...list.filter(one => one.id !== engagement.id), { ...engagement, seq: nextSeq(list) }].slice(-MAX_ENGAGEMENTS),
+    { lasts: 'transcript' },
+  )
+}
+
+async function finishEngagement($: StateDollar, id: string, ok: boolean): Promise<void> {
+  const one = (await read($, engagements)).find(item => item.id === id)
+  if (one === undefined || one.status === 'terminated') return
+  await setEngagement($, id, ok ? 'delivered' : 'failed')
+  await pushReport($, {
+    id,
+    partner: one.partner,
+    department: one.department ?? '',
+    task: one.task,
+    status: ok ? 'done' : 'failed',
+  })
+}
+
+async function stopMember($: AgentDollar, one: ChairmanEmployee): Promise<'idle' | 'stopped' | 'pending'> {
+  if (one.status !== 'working') return 'idle'
+  if (one.demo === true) return 'stopped'
+  if (one.agentId === undefined) return 'pending'
+  try {
+    const ran = await $.agent.call({ tool: 'TaskStop', input: { task_id: one.agentId } })
+    return ran.deny === undefined && ran.isError !== true ? 'stopped' : 'pending'
+  } catch {
+    return 'pending'
+  }
+}
+
+function stopNote(who: readonly ChairmanEmployee[], pending: readonly ChairmanEmployee[]): string {
+  const names = who.map(describeMember).join('; ')
+  const stops = pending.map(one =>
+    one.agentId !== undefined ? `TaskStop with task_id "${one.agentId}" (${describeMember(one)})` : `the agent working on "${one.task}"`,
+  )
+  return [
+    `The user fired these employees: ${names}. Do not wait for their reports or assign them more work.`,
+    ...(stops.length > 0 ? [`They may still be running. Stop them now: ${stops.join('; ')}.`] : []),
+  ].join(' ')
+}
+
+function withInterns(list: readonly ChairmanEmployee[], members: readonly ChairmanEmployee[]): ChairmanEmployee[] {
+  const ids = new Set(members.map(one => one.id))
+  const extra = list.filter(one => isActive(one) && isIntern(one) && one.parentId !== undefined && ids.has(one.parentId) && !ids.has(one.id))
+  return [...members, ...extra]
+}
+
+async function dismiss($: AgentDollar, members: readonly ChairmanEmployee[]): Promise<{ stopped: number; pending: ChairmanEmployee[] }> {
+  const pending: ChairmanEmployee[] = []
+  let stopped = 0
+  for (const one of members) {
+    const outcome = await stopMember($, one)
+    if (outcome === 'stopped') stopped++
+    if (outcome === 'pending') pending.push(one)
+  }
+  const gone = new Set(members.map(one => one.id))
+  const waiting = new Set(pending.map(one => one.id))
+  await update(
+    $,
+    staff,
+    list => list.flatMap(one => (!gone.has(one.id) ? [one] : waiting.has(one.id) ? [{ ...one, status: 'fired' as const }] : [])),
+    { lasts: 'transcript' },
+  )
+  await update($, reports, list => list.filter(one => !gone.has(one.id)), { lasts: 'transcript' })
+  return { stopped, pending }
+}
+
+async function terminatePartner($: StateDollar, spec: PartnerSpec, remove: boolean): Promise<number> {
+  const list = await read($, engagements)
+  const active = list.filter(one => one.partner === spec.id && (one.status === 'working' || one.status === 'contracted'))
+  for (const one of active) {
+    try {
+      running.get(one.id)?.()
+    } catch {}
+    running.delete(one.id)
+  }
+  const ids = new Set(active.map(one => one.id))
+  await update(
+    $,
+    engagements,
+    items =>
+      remove
+        ? items.filter(one => one.partner !== spec.id)
+        : items.map(one => (ids.has(one.id) ? { ...one, status: 'terminated' as const } : one)),
+    { lasts: 'transcript' },
+  )
+  if (remove) await update($, reports, items => items.filter(one => one.partner !== spec.id), { lasts: 'transcript' })
+  return remove ? list.filter(one => one.partner === spec.id).length : active.length
+}
+
+async function fireCommand($: AgentDollar, locale: Locale, verb: string, words: readonly string[]): Promise<Reply> {
+  const s = stringsOf(locale)
+  const confirmed = words.some(word => CONFIRM_WORDS.has(word.toLowerCase()))
+  const target = words.filter(word => !CONFIRM_WORDS.has(word.toLowerCase())).join(' ')
+  if (target === '') return { text: s.usage, isTextDisplayOnly: true }
+  const list = await read($, staff)
+  const match = matchFire(list, target)
+  const spec = findPartner(registry, target)
+  if (match.kind === 'none' && spec !== undefined) {
+    const n = await terminatePartner($, spec, false)
+    return { text: s.partnerFired(spec.displayName, n), isTextDisplayOnly: true }
+  }
+  if (match.kind === 'ambiguous') {
+    return { text: s.fireAmbiguous(target, match.members.map(one => `- ${describeMember(one)}`).join('\n')), isTextDisplayOnly: true }
+  }
+  if (match.kind === 'none' || match.members.length === 0) return { text: s.fireNone(target), isTextDisplayOnly: true }
+  const members = withInterns(list, match.members)
+  const working = members.filter(one => one.status === 'working').length
+  if (match.isGroup && working > 0 && !confirmed) {
+    const regular = members.filter(one => !isIntern(one)).length
+    return { text: s.fireConfirm(target, regular, working, `/chairman ${verb} ${target} ${s.confirmWord}`), isTextDisplayOnly: true }
+  }
+  const { stopped, pending } = await dismiss($, members)
+  await update(
+    $,
+    fired,
+    counts => {
+      const next = { ...counts }
+      for (const one of members) if (one.demo !== true && !isIntern(one)) next[pathOf(one)] = (next[pathOf(one)] ?? 0) + 1
+      return next
+    },
+    { lasts: 'transcript' },
+  )
+  const who = members.map(one => one.name ?? one.task).join(', ')
+  return {
+    text: s.firedReply(who, members.length, stopped, pending.length),
+    context: [stopNote(members, pending)],
+  }
+}
+
+async function disbandCommand($: AgentDollar, locale: Locale, verb: string, words: readonly string[]): Promise<Reply> {
+  const s = stringsOf(locale)
+  const confirmed = words.some(word => CONFIRM_WORDS.has(word.toLowerCase()))
+  const target = words.filter(word => !CONFIRM_WORDS.has(word.toLowerCase())).join(' ')
+  const list = await read($, staff)
+  const unit = matchUnit(list, [await read($, hired), await read($, fired), await read($, interns)], target)
+  const spec = findPartner(registry, target)
+  if (unit.kind === 'none' && spec !== undefined) {
+    const active = (await read($, engagements)).filter(one => one.partner === spec.id && (one.status === 'working' || one.status === 'contracted'))
+    if (active.length > 0 && !confirmed) {
+      return { text: s.partnerDisbandConfirm(spec.displayName, active.length, `/chairman ${verb} ${target} ${s.confirmWord}`), isTextDisplayOnly: true }
+    }
+    const n = await terminatePartner($, spec, true)
+    return { text: s.partnerDisbanded(spec.displayName, n), isTextDisplayOnly: true }
+  }
+  if (unit.kind === 'none') return { text: s.disbandNone(target), isTextDisplayOnly: true }
+  const members = withInterns(list, unit.members)
+  const regular = members.filter(one => !isIntern(one))
+  const working = members.filter(one => one.status === 'working').length
+  if ((working > 0 || unit.isDivision) && !confirmed) {
+    return {
+      text: s.disbandConfirm(unit.path, regular.length, working, `/chairman ${verb} ${unit.path} ${s.confirmWord}`),
+      isTextDisplayOnly: true,
+    }
+  }
+  const { stopped, pending } = await dismiss($, members)
+  await update($, hired, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
+  await update($, fired, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
+  await update($, interns, counts => withoutUnit(counts, unit.path), { lasts: 'transcript' })
+  const isTop = splitPath(unit.path).team === undefined
+  await update(
+    $,
+    reports,
+    items =>
+      items.filter(one => one.partner !== undefined || (isTop ? splitPath(one.department).division !== unit.path : one.department !== unit.path)),
+    { lasts: 'transcript' },
+  )
+  const reply: Reply = { text: s.disbandReply(unit.path, regular.length, stopped) }
+  return members.length > 0 ? { ...reply, context: [stopNote(members, pending)] } : { ...reply, isTextDisplayOnly: true }
+}
+
+function partnersReply(locale: Locale, installed: ReadonlySet<string>): Reply {
+  const s = stringsOf(locale)
+  const state = (one: PartnerSpec): string =>
+    isEngageable(one, installed)
+      ? s.partnerAvailable
+      : isGated(one)
+        ? `${installed.has(one.id) ? '' : `${s.partnerMissing}; `}${s.partnerGated(one.unsafeReason ?? 'auto-approves')}`
+        : installed.has(one.id)
+          ? s.partnerNeedsConfig
+          : `${s.partnerMissing}${one.install !== undefined ? ` (${one.install})` : ''}`
+  const score = (one: PartnerSpec): number => (isEngageable(one, installed) ? 2 : installed.has(one.id) ? 1 : 0)
+  const sorted = [...registry].sort((a, b) => score(b) - score(a))
+  const lines = sorted.map(one => `${isEngageable(one, installed) ? '🤝' : '·'} ${one.displayName} (${one.id}, ${one.bin}): ${state(one)}`)
+  return { text: [s.partnersTitle, ...lines].join('\n'), isTextDisplayOnly: true }
+}
+
+async function clearDemo($: StateDollar): Promise<void> {
+  await update($, staff, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
+  await update($, reports, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
+  await update($, engagements, list => list.filter(one => one.demo !== true), { lasts: 'transcript' })
+}
+
+async function seedDemo($: ClockDollar, locale: Locale): Promise<void> {
+  const s = stringsOf(locale)
+  const div = s.divisionExample
+  const d = s.departments
+  const back = `${div.division}/${div.teams[0]}`
+  const front = `${div.division}/${div.teams[1]}`
+  const plan: readonly [string, string | undefined, string, ChairmanStatus, boolean][] = [
+    [back, 'opus', 'high', 'working', false],
+    [back, 'sonnet', 'medium', 'done', false],
+    [front, 'fable', 'max', 'working', true],
+    [front, 'haiku', 'low', 'failed', false],
+    [d.qa, 'sonnet', 'low', 'working', false],
+    [d.qa, undefined, 'medium', 'done', false],
+    [d.research, 'opus', 'xhigh', 'done', false],
+    [d.research, 'haiku', 'low', 'working', false],
+  ]
+  await clearDemo($)
+  await update(
+    $,
+    staff,
+    list => {
+      const used = usedNames(list)
+      const demo = plan.map(([path, model, effort, status, isScout], i): ChairmanEmployee => {
+        const id = `demo-${i + 1}`
+        const name = pickName(id, used, s.names)
+        used.add(name)
+        const place = splitPath(path)
+        return {
+          id,
+          name,
+          department: path,
+          division: place.division,
+          ...(place.team !== undefined ? { team: place.team } : {}),
+          task: s.demo.tasks[i] ?? '',
+          rank: rankOf(model, locale),
+          years: yearsOf(effort, locale),
+          effort,
+          status,
+          demo: true,
+          ...(model !== undefined ? { model } : {}),
+          ...(isScout ? { isScout: true } : {}),
+        }
+      })
+      return [...list, ...demo].slice(-MAX_STAFF)
+    },
+    { lasts: 'transcript' },
+  )
+  const reporter = (await read($, staff)).find(one => one.id === 'demo-6')
+  if (reporter !== undefined) {
+    await pushReport($, {
+      id: reporter.id,
+      department: reporter.department,
+      task: reporter.task,
+      status: 'done',
+      effort: reporter.effort ?? 'medium',
+      demo: true,
+      ...(reporter.name !== undefined ? { name: reporter.name } : {}),
+    })
+  }
+  await addEngagement($, { id: 'demo-partner-1', partner: 'codex', department: d.qa, task: s.demo.partnerTask, status: 'working', demo: true })
+  await update($, isOn, () => true, { lasts: 'transcript' })
+  await ensureBlink($)
+}
+
+export const register: Register = (on, options) => {
+  blinker?.cancel()
+  blinker = undefined
+  chosenLanguage = options.language ?? OPTION_DEFAULT_LOCALE
+  cycleArmed = false
+  maxCycles = cyclesOf(options.autoMaxCycles)
+  cachedLocale = undefined
+  registry = partnerRegistry({
+    templates: typeof options.partnerTemplates === 'string' ? options.partnerTemplates : '',
+    enabled: typeof options.enabledPartners === 'string' ? options.enabledPartners : '',
+    unattended: typeof options.partnerUnattended === 'string' ? options.partnerUnattended : '',
+  })
+
   on('session.start', async ($, e, next) => {
+    const locale = await refresh($)
+    const s = stringsOf(locale)
     await $.command.register({
       name: 'chairman',
-      description: '사장 모드: 이 세션은 지시만 하고 모든 일을 직원(subagent)에게 맡깁니다',
-      argumentHint: '[on|off|status]',
+      description: s.commandDescription,
+      argumentHint: ARGUMENT_HINT,
     })
+    try {
+      await $.tool.register({
+        name: 'Partner',
+        title: 'Partner',
+        description:
+          'Engage a partner company: another agent CLI (Codex, Antigravity, Gemini CLI and others) runs one task non-interactively and returns its answer. Use for a second opinion, a different model family, cross-checking a review, or parallel capacity. Have an employee review the answer before trusting it. (Chairman mode only)',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            partner: { type: 'string', description: 'The partner id, for example codex, agy or gemini.' },
+            task: { type: 'string', description: 'The full task for the partner, self-contained.' },
+            department: { type: 'string', description: 'The department that ordered the work, for the org chart.' },
+            model: { type: 'string', description: "Optional model name for the partner's CLI, when it takes one." },
+            cwd: { type: 'string', description: 'Optional working directory.' },
+          },
+          required: ['partner', 'task'],
+        },
+        isDeferred: false,
+        runsCode: true,
+      })
+    } catch {}
+    try {
+      await $.tool.register({
+        name: 'Company',
+        title: 'Company',
+        description:
+          'Name our company and the partner companies after the topic the user is working on. Call it at the start of work on a topic and when the topic clearly changes. name: our company, short (about 20 columns) and in the user\'s language. partners: themed names keyed by partner id (codex, agy, ...); the real product name is added in parentheses for you. (Chairman mode only)',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Our company name, short and fitting the topic.' },
+            tagline: { type: 'string', description: 'Optional one-line tagline.' },
+            partners: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional themed names per partner id.' },
+          },
+          required: ['name'],
+        },
+        isDeferred: false,
+        isConcurrencySafe: true,
+      })
+    } catch {}
+    await update($, folder, () => e.cwd)
+    offerTools($)
+    void detectPartners($)
+    try {
+      await pruneInterns($)
+    } catch {}
     if (await read($, isOn)) {
-      $.ui.status(STATUS_TEXT)
-      if (await read($, docksPane)) void $.ui.open({ id: PANE, title: PANE_TITLE })
+      $.ui.status(s.statusText)
+      if (await read($, docksPane)) void openPane($, locale, false)
+      await ensureBlink($)
     }
     return next(e)
   })
 
   on('command.run', { command: 'chairman' }, async ($, e) => {
-    const arg = e.args.trim().toLowerCase()
+    const locale = await refresh($)
+    const s = stringsOf(locale)
+    const words = e.args.trim().split(/\s+/).filter(word => word !== '')
+    const verb = (words[0] ?? '').toLowerCase()
+    const rest = words.slice(1)
     const width = Math.max(20, e.presentation.columns - 4)
     await update($, docksPane, () => e.presentation.isFullscreen, { lasts: 'transcript' })
 
-    if (arg === 'off') {
+    if (verb === 'off') {
       const wasOn = await read($, isOn)
+      await clearDemo($)
       await update($, isOn, () => false, { lasts: 'transcript' })
+      await stopBlink($)
       $.ui.status(undefined)
       await $.ui.close({ id: PANE })
-      return {
-        text: wasOn ? '사장 모드를 껐습니다. 이제 이 세션이 직접 일합니다.' : '사장 모드는 이미 꺼져 있습니다.',
-        context: [OFF_NOTE],
-      }
+      offerTools($)
+      return { text: wasOn ? s.turnedOff : s.alreadyOff, context: [s.offNote] }
     }
 
-    if (arg === 'status') {
-      const office = await officeOf($)
+    if (verb === 'status') {
+      return { text: renderChart(await officeOf($, locale), width, locale).join('\n'), isTextDisplayOnly: true }
+    }
+
+    if (verb === 'auto') {
+      const wanted = (rest[0] ?? '').toLowerCase()
+      const current = await read($, autoOn)
+      const next = wanted === 'on' ? true : wanted === 'off' ? false : !current
+      await update($, autoOn, () => next, { lasts: 'transcript' })
+      const text = next ? s.autoTurnedOn : s.autoTurnedOff
+      return (await read($, isOn)) ? { text, context: [await sectionOf($, locale)] } : { text, isTextDisplayOnly: true }
+    }
+
+    if (FIRE_VERBS.has(verb)) {
+      if (rest.length === 0) return { text: s.usage, isTextDisplayOnly: true }
+      return fireCommand($, locale, words[0] ?? verb, rest)
+    }
+
+    if (DISBAND_VERBS.has(verb)) {
+      if (rest.length === 0) return { text: s.usage, isTextDisplayOnly: true }
+      return disbandCommand($, locale, words[0] ?? verb, rest)
+    }
+
+    if (NAME_WORDS.has(verb)) {
+      const wanted = rest.join(' ').trim()
+      if (wanted === '' ) return { text: s.usage, isTextDisplayOnly: true }
+      if (wanted === '--auto' || wanted === 'auto') {
+        await update($, company, now => ({ ...now, byUser: false }), { lasts: 'transcript' })
+        return { text: s.companyAuto((await companyName($, locale)) ?? ''), isTextDisplayOnly: true }
+      }
+      const name = companyTitle(wanted) ?? wanted
+      await update($, company, now => ({ ...now, name, byUser: true }), { lasts: 'transcript' })
+      return { text: s.companySet(name), isTextDisplayOnly: true }
+    }
+
+    if (PARTNER_WORDS.has(verb)) {
+      return partnersReply(locale, new Set(await read($, installedPartners)))
+    }
+
+    if (DEMO_WORDS.has(verb)) {
+      if ((rest[0] ?? '').toLowerCase() === 'off') {
+        await clearDemo($)
+        return { text: s.demoOff, isTextDisplayOnly: true }
+      }
+      await seedDemo($, locale)
+      offerTools($)
+      $.ui.status(s.statusText)
+      void openPane($, locale, true)
       return {
-        text: renderChart(office, width).join('\n'),
+        text: [s.demoOn, '', ...renderChart(await officeOf($, locale), width, locale)].join('\n'),
         isTextDisplayOnly: true,
       }
     }
 
-    if (arg !== '' && arg !== 'on') {
-      return { text: '사용법: /chairman [on|off|status]', isTextDisplayOnly: true }
+    if (verb !== '' && verb !== 'on') {
+      return { text: s.usage, isTextDisplayOnly: true }
     }
 
     const wasOn = await read($, isOn)
     await update($, isOn, () => true, { lasts: 'transcript' })
-    $.ui.status(STATUS_TEXT)
-    void $.ui.open({ id: PANE, title: PANE_TITLE })
-    const office = await officeOf($)
-    const intro = wasOn
-      ? '사장 모드가 이미 켜져 있습니다. 현재 조직도입니다.'
-      : '사장 모드를 켰습니다. 이제 이 세션은 지시만 하고, 모든 일은 부서별 직원(subagent)에게 맡깁니다. 직급 = 모델, 연차 = effort. 끄려면 /chairman off'
+    offerTools($)
+    $.ui.status(s.statusText)
+    void openPane($, locale, true)
+    await ensureBlink($)
+    const office = await officeOf($, locale)
     return {
-      text: [intro, '', ...renderChart(office, width)].join('\n'),
-      context: [CHAIRMAN_SECTION],
+      text: [wasOn ? s.alreadyOn : s.turnedOn, '', ...renderChart(office, width, locale)].join('\n'),
+      context: [await sectionOf($, locale)],
     }
   })
 
@@ -123,44 +798,104 @@ export const register: Register = on => {
     return {
       sections: [
         ...composed.sections.filter(section => section.id !== 'chairman:ceo'),
-        { id: 'chairman:ceo', text: CHAIRMAN_SECTION, scope: 'session' as const },
+        { id: 'chairman:ceo', text: await sectionOf($, await localeOf($)), scope: 'session' as const },
       ],
     }
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (e.command !== undefined || e.isMeta === true || !(await read($, isOn))) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), CHAIRMAN_REMINDER] })
+    const kind = e.origin.kind
+    if (USER_ORIGINS.has(kind)) {
+      try {
+        if ((await read($, autoCycles)) !== 0) await update($, autoCycles, () => 0)
+        if (e.command === undefined && e.isMeta !== true && (await read($, reports)).length > 0) {
+          await update($, reports, () => [], { lasts: 'transcript' })
+        }
+      } catch {}
+      if (e.command !== undefined || e.isMeta === true || !(await read($, isOn))) return next(e)
+      const locale = await refresh($)
+      return next({ ...e, context: [...(e.context ?? []), reminderOf(locale, await read($, autoOn))] })
+    }
+    if (!CONTINUATION_ORIGINS.has(kind) || !(await read($, isOn)) || !(await read($, autoOn))) return next(e)
+    if (e.turnId !== undefined || cycleArmed) return next(e)
+    cycleArmed = true
+    const n = await update($, autoCycles, count => count + 1)
+    return next({ ...e, context: [...(e.context ?? []), stringsOf(await localeOf($)).cycleNote(n, maxCycles)] })
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) cycleArmed = false
+    return next(e)
   })
 
   on('tool.call', async ($, e, next) => {
     if (e.agentId !== undefined || next.origin.plugin !== 'engine') return next(e)
     if (ALLOWED_TOOLS.has(String(e.tool))) return next(e)
     if (!(await read($, isOn))) return next(e)
-    return { deny: DENY_REASON }
+    return { deny: stringsOf(await localeOf($)).denyReason }
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (e.agentId !== undefined || !(await read($, isOn))) return next(e)
+    if (!(await read($, isOn))) return next(e)
+    if (e.agentId !== undefined && (await isInternLoop($, e.agentId))) return { deny: stringsOf(await localeOf($)).internNoHire }
+    if (e.agentId !== undefined && (await isNonLead($, e.agentId))) return { deny: stringsOf(await localeOf($)).nonLeadNoHire }
     const id = e.tool_use_id
+    let isHire = false
     try {
-      const { department, task } = parseDepartment(e.description ?? '')
-      const employee: ChairmanEmployee = {
-        id,
-        department,
-        task,
-        rank: rankOf(e.model),
-        years: yearsOf(e.effort),
-        status: 'working',
-        ...(e.model !== undefined ? { model: e.model } : {}),
-        ...(e.effort !== undefined ? { effort: e.effort } : {}),
-        ...(e.subagent_type !== undefined ? { subagentType: e.subagent_type } : {}),
+      const locale = await localeOf($)
+      const description = e.description ?? ''
+      const parsed = parseDepartment(description, locale)
+      const list = await read($, staff)
+      const caller = e.agentId === undefined ? undefined : list.find(one => one.agentId === e.agentId && isActive(one) && !isIntern(one))
+      const asIntern = caller !== undefined || (e.agentId === undefined && parsed.role === 'intern')
+      if (e.agentId === undefined || caller !== undefined) {
+        const hasPrefix = /^\s*[[［【]/.test(description)
+        const department = caller !== undefined && !hasPrefix ? caller.department : parsed.department
+        const place = splitPath(department)
+        const parent = caller ?? (asIntern ? leaderOf(list, department, mainModel) : undefined)
+        const pool = stringsOf(locale).names
+        await update(
+          $,
+          staff,
+          items => {
+            const others = items.filter(one => one.id !== id)
+            const employee: ChairmanEmployee = {
+              id,
+              name: pickName(id, usedNames(others), pool),
+              department,
+              division: place.division,
+              ...(place.team !== undefined ? { team: place.team } : {}),
+              task: parsed.task,
+              rank: rankOf(e.model, locale),
+              years: yearsOf(e.effort, locale),
+              status: 'working',
+              ...(asIntern ? { tier: 'intern' as const } : {}),
+              ...(asIntern && parent !== undefined ? { parentId: parent.id } : {}),
+              ...(asIntern && e.agentId !== undefined ? { parentAgentId: e.agentId } : {}),
+              ...(!asIntern && parsed.role === 'lead' ? { isLead: true } : {}),
+              ...(!asIntern && parsed.role === 'head' ? { isHead: true } : {}),
+              ...(e.model !== undefined ? { model: e.model } : {}),
+              ...(e.effort !== undefined ? { effort: e.effort } : {}),
+              ...(e.subagent_type !== undefined ? { subagentType: e.subagent_type } : {}),
+            }
+            return [...others, employee].slice(-MAX_STAFF)
+          },
+          { lasts: 'transcript' },
+        )
+        if (asIntern) await update($, interns, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
+        else await update($, hired, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
+        isHire = true
+        await ensureBlink($)
       }
-      await update($, staff, list => [...list.filter(one => one.id !== id), employee].slice(-MAX_STAFF), { lasts: 'transcript' })
-      await update($, hired, counts => ({ ...counts, [department]: (counts[department] ?? 0) + 1 }), { lasts: 'transcript' })
     } catch {}
     const ran = await next(e)
+    if (!isHire) return ran
     try {
+      const member = (await read($, staff)).find(one => one.id === id)
+      if (member?.status === 'fired') {
+        await update($, staff, list => list.filter(one => one.id !== id), { lasts: 'transcript' })
+        return ran
+      }
       const failed = ran.deny !== undefined || ran.isError === true
       const status = failed ? 'failed' : statusOfResult(ran.result)
       const agentId = failed ? undefined : agentIdOfResult(ran.result)
@@ -168,16 +903,143 @@ export const register: Register = on => {
         setStatus(list, one => one.id === id && (one.status === 'working' || status !== 'working'), status, agentId),
         { lasts: 'transcript' },
       )
+      if (status !== 'working') {
+        if (member !== undefined && isIntern(member)) lingerIntern($, id)
+        else await addReport($, id, status)
+      }
     } catch {}
     return ran
+  })
+
+  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+    if (e.agentId !== undefined || !(await read($, isOn))) return next(e)
+    try {
+      const to = typeof e.to === 'string' ? e.to.trim() : ''
+      const key = to.toLowerCase()
+      const member = (await read($, staff)).find(
+        one => isActive(one) && (one.agentId === to || one.id === to || (one.name ?? '').toLowerCase() === key),
+      )
+      if (member !== undefined && to !== '') {
+        await update(
+          $,
+          staff,
+          list => list.map(one => (one.id === member.id ? { ...one, status: 'working' as const, reengaged: (one.reengaged ?? 0) + 1 } : one)),
+          { lasts: 'transcript' },
+        )
+        await update($, reports, list => list.filter(one => one.id !== member.id), { lasts: 'transcript' })
+        await ensureBlink($)
+      }
+    } catch {}
+    return next(e)
+  })
+
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    if (e.agentId === undefined || !(await read($, isOn))) return next(e)
+    const spec = detectPartnerCommand(registry, e.command)
+    if (spec === undefined) return next(e)
+    const id = e.tool_use_id
+    try {
+      const member = (await read($, staff)).find(one => one.agentId === e.agentId)
+      await addEngagement($, {
+        id,
+        partner: spec.id,
+        task: member?.task ?? e.description ?? e.command.slice(0, 60),
+        status: 'working',
+        ...(member !== undefined ? { department: member.department } : {}),
+      })
+      await ensureBlink($)
+    } catch {}
+    const ran = await next(e)
+    try {
+      await finishEngagement($, id, ran.deny === undefined && ran.isError !== true)
+    } catch {}
+    return ran
+  })
+
+  for (const tool of MODE_TOOLS) {
+    on('tool.offer', { tool }, async $ => ({ isOffered: await read($, isOn), breakPromptCache: true })).catch(($, e, next) => next(e))
+  }
+
+  on('tool.run', { tool: PARTNER_TOOL }, async ($, e) => {
+    if (!(await read($, isOn))) return { deny: MODE_ONLY }
+    const input = e as unknown as { partner?: unknown; task?: unknown; department?: unknown; model?: unknown; cwd?: unknown; tool_use_id: string }
+    const s = stringsOf(await localeOf($))
+    const spec = findPartner(registry, String(input.partner ?? ''))
+    const task = String(input.task ?? '').trim()
+    if (spec === undefined) return { deny: s.partnerUnknown(String(input.partner ?? '')) }
+    const caller = (e as unknown as { agentId?: string }).agentId
+    if (caller !== undefined && (await isInternLoop($, caller))) return { deny: s.internNoHire }
+    const model = typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : undefined
+    const invalid = partnerInputError(task, model)
+    if (invalid !== undefined) return { deny: invalid }
+    if (!isEngageable(spec, new Set(await read($, installedPartners)))) {
+      const why = isGated(spec)
+        ? s.partnerGated(spec.unsafeReason ?? 'auto-approves')
+        : spec.argv.length === 0 || !spec.verified
+          ? s.partnerNeedsConfig
+          : s.partnerMissing
+      return { deny: `${spec.displayName} (${spec.id}) is not available: ${why}.` }
+    }
+    const id = input.tool_use_id
+    const department = typeof input.department === 'string' && input.department.trim() !== '' ? input.department.trim() : undefined
+    await addEngagement($, {
+      id,
+      partner: spec.id,
+      task,
+      status: 'contracted',
+      ...(department !== undefined ? { department } : {}),
+      ...(model !== undefined ? { model } : {}),
+    })
+    let out = ''
+    let err = ''
+    let code: number | null = null
+    let ok = false
+    try {
+      const stream = $.process.spawn({
+        argv: partnerArgv(spec, task, model),
+        ...(spec.env !== undefined ? { env: { ...spec.env } } : {}),
+        ...(typeof input.cwd === 'string' && input.cwd !== '' ? { cwd: input.cwd } : {}),
+      })
+      running.set(id, () => stream.return(undefined as never))
+      await setEngagement($, id, 'working')
+      await ensureBlink($)
+      for await (const chunk of stream) {
+        if (chunk.stream === 'stdout') out = (out + chunk.text).slice(-MAX_OUTPUT)
+        else err = (err + chunk.text).slice(-MAX_OUTPUT)
+      }
+      code = (await stream.result).code
+      ok = code === 0
+    } catch (error) {
+      err = `${err}${error instanceof Error ? error.message : String(error)}`
+    } finally {
+      running.delete(id)
+    }
+    const now = (await read($, engagements)).find(one => one.id === id)
+    if (now?.status === 'terminated') {
+      const note = `${spec.displayName} (${spec.id}): terminated. The user terminated this contract.`
+      return { result: note, content: [{ type: 'text' as const, text: note }] }
+    }
+    await finishEngagement($, id, ok)
+    const answer = partnerAnswer(spec, ok, code, out, err)
+    return { result: answer, content: [{ type: 'text' as const, text: answer }] }
+  })
+
+  on('tool.run', { tool: COMPANY_TOOL }, async ($, e) => {
+    if (!(await read($, isOn))) return { deny: MODE_ONLY }
+    const input = e as unknown as { name?: unknown; tagline?: unknown; partners?: unknown }
+    const answer = await nameCompany($, input)
+    return { result: answer, content: [{ type: 'text' as const, text: answer }] }
   })
 
   on('agent.spawn', async ($, e, next) => {
     const spawned = await next(e)
     try {
-      if (spawned.agentId !== undefined && e.tool_use_id !== '' && e.parentAgentId === undefined) {
+      if (e.parentAgentId === undefined && e.parentModel !== '') mainModel = e.parentModel
+      if (spawned.agentId !== undefined && e.tool_use_id !== '') {
         const agentId = spawned.agentId
         const model = spawned.model
+        const isScout = e.parentAgentId === undefined && outranks(model || e.model, e.parentModel)
+        const locale = await localeOf($)
         await update(
           $,
           staff,
@@ -185,7 +1047,12 @@ export const register: Register = on => {
             list.map(one =>
               one.id !== e.tool_use_id
                 ? one
-                : { ...one, agentId, ...(one.model === undefined && model ? { model, rank: rankOf(model) } : {}) },
+                : {
+                    ...one,
+                    agentId,
+                    ...(one.model === undefined && model ? { model, rank: rankOf(model, locale) } : {}),
+                    ...(isScout ? { isScout: true } : {}),
+                  },
             ),
           { lasts: 'transcript' },
         )
@@ -196,24 +1063,35 @@ export const register: Register = on => {
 
   on('agent.report', async ($, e, next) => {
     try {
-      const status: ChairmanStatus = e.status === 'completed' ? 'done' : 'failed'
-      await update($, staff, list => setStatus(list, one => one.agentId === e.agentId, status), { lasts: 'transcript' })
+      const member = (await read($, staff)).find(one => one.agentId === e.agentId)
+      if (member?.status === 'fired') {
+        await update($, staff, list => list.filter(one => one.id !== member.id), { lasts: 'transcript' })
+      } else if (member !== undefined) {
+        const status = e.status === 'completed' ? 'done' : 'failed'
+        await update($, staff, list => setStatus(list, one => one.agentId === e.agentId, status), { lasts: 'transcript' })
+        if (isIntern(member)) lingerIntern($, member.id)
+        else if (e.parentAgentId === undefined) await addReport($, member.id, status)
+      }
     } catch {}
     return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const office = await officeOf($)
+    const locale = await localeOf($)
+    const s = stringsOf(locale)
+    const office = await officeOf($, locale)
+    const phase = await read($, blink)
     const width = Math.max(20, e.props.bodyColumns)
-    const rows = renderChartRows(office, width)
+    const room = Math.max(1, e.props.scroll.bodyRows - (office.isOn ? 0 : 1))
+    const rows = renderPaneRows(office, width, locale, { rows: room })
     return (
       <Box flexDirection="column">
-        {!office.isOn && <Text dimColor>사장 모드가 꺼져 있습니다. /chairman 으로 켜세요.</Text>}
+        {!office.isOn && <Text dimColor>{s.paneOffHint}</Text>}
         <Box flexDirection="column" overflowX="scroll">
           {rows.map(row => (
-            <Text {...TONES[row.tone]} wrap="truncate-end">
-              {row.text === '' ? ' ' : row.text}
+            <Text wrap="truncate-end">
+              {row.text === '' ? ' ' : row.segments.map(segment => <Text {...textProps(segment, phase)}>{segment.text}</Text>)}
             </Text>
           ))}
         </Box>
@@ -223,13 +1101,25 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, isOn))) return next(e)
-    const list = await read($, staff)
+    const s = stringsOf(await localeOf($))
+    const list = (await read($, staff)).filter(one => isActive(one) && !isIntern(one))
     const working = list.filter(one => one.status === 'working').length
-    const departments = new Set([...Object.keys(await read($, hired)), ...list.map(one => one.department)]).size
+    const departments = new Set([...Object.keys(await read($, hired)), ...list.map(one => one.department)].map(path => splitPath(path).division)).size
+    const latest = latestReports(await read($, reports), 1)[0]
+    const names = partnerNames((await read($, company)).partners)
+    const reporter =
+      latest === undefined
+        ? ''
+        : latest.partner !== undefined
+          ? names[latest.partner] ?? latest.partner
+          : [latest.department, latest.name ?? ''].filter(Boolean).join(' ')
+    const parts = [s.band(working, departments)]
+    if (await read($, autoOn)) parts.push(s.autoBadge)
+    if (reporter !== '') parts.push(s.bandReport(reporter))
     const { Text } = $.ui.resolve(e)
     return (
       <Text color="claude" wrap="truncate-end">
-        👔 CHAIRMAN · 근무중 {working}명 · 부서 {departments}개
+        {parts.join(' · ')}
       </Text>
     )
   })
