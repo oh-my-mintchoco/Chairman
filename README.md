@@ -302,9 +302,8 @@ Set these in `/config`, under the plugin's options.
 
 ## Changes in 0.4.1
 
-- The CEO office tally now shrinks in steps when the pane is narrow (for example `근무중2 완료2 실패1 인턴1` at 60 columns) instead of silently dropping items. If items are still dropped, it ends with ` …`, and it is never cut inside a number.
-- The intern reporting figure is now a smiling face: `▜^▀^▛`.
-- Internal: the timer test now catches a lingering 600 ms timer.
+- The CEO office tally now shrinks in steps when the pane is narrow (for example `working2 done2 failed1 interns1` at 60 columns) instead of silently dropping items. If items are still dropped, it ends with ` …`, and numbers are no longer cut at common widths.
+- The reporting pose of the one-row figure (interns, narrow panes, the elevator) is now a smiling face: `▜^▀^▛`. The `face` avatar set is unchanged.
 
 ## Install
 
