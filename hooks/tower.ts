@@ -468,9 +468,12 @@ function ceoRows(input: TowerInput, plan: Plan, ctx: Ctx, geo: Geo, density: Den
   const interns = office.staff.filter(one => isIntern(one) && one.status === 'working').length
   const items = [t.working(count('working')), t.done(count('done')), ...(count('failed') > 0 ? [t.failed(count('failed'))] : []), ...(interns > 0 ? [t.interns(interns)] : [])]
   const counts = items.join(' · ')
+  const tight = items.map(one => one.replace(/\s+(?=\d)/g, ''))
   const tally = (avail: number): string => {
-    for (let k = items.length; k > 0; k--) {
-      const text = items.slice(0, k).join(' · ')
+    const whole = [items.join(' · '), tight.join(' · '), tight.join(' ')].find(text => displayWidth(text) <= avail)
+    if (whole !== undefined) return whole
+    for (let k = tight.length - 1; k > 0; k--) {
+      const text = `${tight.slice(0, k).join(' ')} …`
       if (displayWidth(text) <= avail) return text
     }
     return items[0] ?? ''

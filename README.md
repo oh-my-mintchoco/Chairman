@@ -300,6 +300,12 @@ Set these in `/config`, under the plugin's options.
 - The building has a new roof sign, and the elevator shaft now sits inside the building frame. When the CEO office tally does not fit beside the 📨 reports note, it moves to the 3rd row instead of being cut.
 - The Manager accessory is now `▾`. In 0.3 it was `·`.
 
+## Changes in 0.4.1
+
+- The CEO office tally now shrinks in steps when the pane is narrow (for example `근무중2 완료2 실패1 인턴1` at 60 columns) instead of silently dropping items. If items are still dropped, it ends with ` …`, and it is never cut inside a number.
+- The intern reporting figure is now a smiling face: `▜^▀^▛`.
+- Internal: the timer test now catches a lingering 600 ms timer.
+
 ## Install
 
 In a terminal session:

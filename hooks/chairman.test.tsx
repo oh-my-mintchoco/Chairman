@@ -458,7 +458,19 @@ test('the working marker blinks while someone works and stops after', KO, async 
 })
 
 test('the working pose advances one frame per 600 ms tick and restarts at frame 0 after everyone stops', KO, async ($, on) => {
-  const clock = engine(on, { result: { status: 'async_launched', agentId: 'bg-3' } })
+  let ticks = 0
+  const counting = ((event: string, ...rest: unknown[]) => {
+    const last = rest.length - 1
+    const handler = rest[last] as (...args: unknown[]) => unknown
+    if (event === 'clock.every' && typeof handler === 'function') {
+      rest[last] = (...args: unknown[]) => {
+        if ((args[1] as { ms?: number } | undefined)?.ms === 600) ticks++
+        return handler(...args)
+      }
+    }
+    return (on as unknown as (...all: unknown[]) => unknown)(event, ...rest)
+  }) as unknown as On
+  const clock = engine(counting, { result: { status: 'async_launched', agentId: 'bg-3' } })
   await start($)
   await turnOn($)
   await hire($, '[개발팀] 긴 작업', 'sonnet', 'low')
@@ -483,10 +495,13 @@ test('the working pose advances one frame per 600 ms tick and restarts at frame 
   expect(seen).toEqual(['mid', 'left', 'mid', 'right', 'mid'])
   expect(phases).toEqual([false, true, false, true, false])
   expect(Array.from({ length: 5 }, (_, i) => frameOf(i))).toEqual([0, 1, 2, 3, 0])
+  expect(ticks).toBeGreaterThanOrEqual(5)
   await report($, 'bg-3')
   await clock.advance(600)
   const settled = (await paneRows(ui)).join('\n')
-  await clock.advance(1800)
+  const stopped = ticks
+  await clock.advance(6000)
+  expect(ticks).toBe(stopped)
   expect((await paneRows(ui)).join('\n')).toBe(settled)
   await hire($, '[개발팀] 다음 작업', 'sonnet', 'low', { tool_use_id: 'next' })
   expect(await pose()).toBe('mid')

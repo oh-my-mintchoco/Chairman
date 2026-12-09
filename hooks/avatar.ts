@@ -90,7 +90,7 @@ export function ceoFigure(mood: Mood, kit: AvatarKit, frame = 0): Figure {
 const CLAWD_MINI: Readonly<Record<Mood, readonly [string, string]>> = {
   work: ['▜▘▀▝▛', '▛▘▀▝▜'],
   done: ['▜▀▀▀▛', '▜▀▀▀▛'],
-  rep: ['▙▗▄▖▟', '▙▗▄▖▟'],
+  rep: ['▜^▀^▛', '▜^▀^▛'],
   fail: ['▜▚▀▞▛', '▜▚▀▞▛'],
 }
 

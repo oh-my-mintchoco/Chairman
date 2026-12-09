@@ -257,6 +257,38 @@ describe('redesign QA fixes', () => {
     }
   })
 
+  test('a narrow chairman tally shortens whole items and marks anything it leaves out', () => {
+    const small = officeOf([
+      person('w1', '개발팀', 'working'),
+      person('w2', '개발팀', 'working'),
+      person('d1', 'QA팀', 'done'),
+      person('d2', 'QA팀', 'done'),
+      person('f', 'QA팀', 'failed', '사원'),
+      person('i', 'QA팀', 'working', '사원', { tier: 'intern' }),
+    ])
+    const big = officeOf([
+      ...Array.from({ length: 11 }, (_, i) => person(`w${i}`, `개발본부/팀${i % 3}`, 'working')),
+      ...Array.from({ length: 15 }, (_, i) => person(`d${i}`, 'QA팀', 'done')),
+      person('f', 'QA팀', 'failed', '사원'),
+      ...Array.from({ length: 12 }, (_, i) => person(`i${i}`, 'QA팀', 'working', '사원', { tier: 'intern' })),
+    ])
+    const ceoOf = (office: ChairmanOffice, width: number): string => {
+      const lines = draw(office, width, 400).rows.map(row => row.text)
+      const top = lines.findIndex(line => line.includes('👑'))
+      return lines.slice(top, top + 3).join('\n')
+    }
+    const at60 = ceoOf(small, 60)
+    for (const item of [/근무중 ?2/, /완료 ?2/, /실패 ?1/, /인턴 ?1/]) expect(at60).toMatch(item)
+    for (const office of [small, big]) {
+      for (let width = 40; width <= 70; width++) {
+        const ceo = ceoOf(office, width)
+        expect(ceo.split('\n').find(line => /근무중/.test(line)) ?? '').not.toMatch(/[^ ]…/)
+        const counts = office === small ? [/근무중 ?2/, /완료 ?2/, /실패 ?1/, /인턴 ?1/] : [/근무중 ?11/, /완료 ?15/, /실패 ?1/, /인턴 ?12/]
+        if (!counts.every(item => item.test(ceo))) expect(ceo).toMatch(/\d …/)
+      }
+    }
+  })
+
   test('a right-hand note never touches the text on its left', () => {
     for (let width = 56; width <= 140; width++) {
       for (const deskSummary of [undefined, '📝 결재 3 · 👥 심의 2']) {
